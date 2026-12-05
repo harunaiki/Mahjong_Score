@@ -102,6 +102,13 @@ input,select{font-family:inherit;}
 .tm-seat .tm-k{display:block;font-size:10px;font-weight:800;color:#3d2b00;background:var(--gold);border-radius:6px;padding:0 5px;margin-top:2px;}
 .tm-seat.me{outline:2px solid var(--accent);}
 .tm-seat.empty{background:none;color:var(--sub);font-weight:400;}
+.tm-seat[data-lay-cell]{cursor:pointer;}
+.tm-seat.picked{background:var(--accent);color:#fff;}
+.tm-seat.picked .tm-wind{color:#fff;}
+.ms-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer;}
+.ms-row .ms-no{width:26px;height:26px;border-radius:50%;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#fff;}
+.ms-row.on .ms-no{background:var(--accent);border-color:var(--accent);}
+.ms-row .ms-name{flex:1;font-size:15px;}
 .tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
 
@@ -375,7 +382,7 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.2.1';
+const APP_VERSION = '2.2.2';
 const SPEC_VERSION = '2.2';
 const BUILD_DATE = '2026-12-05';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2603,7 +2610,7 @@ const ui = (function () {
     const layoutHtml =
       '<div class="section-title">卓の配置(画面での表示位置)</div><div class="card" id="setup-layout">' +
       seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')),
-        { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide }) +
+        { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide, picked: S.setup.layPicked }) +
       '</div>';
     const allFilled = S.setup.seatPlayerIds.every((x) => x) && new Set(S.setup.seatPlayerIds).size === n;
     return (
@@ -2622,6 +2629,7 @@ const ui = (function () {
         )
         .join('') +
       '</div>' +
+      '<div style="padding:10px 14px 0;"><button class="btn ' + (S.setup.seatPlayerIds.some((x) => x) ? 'btn-ghost' : 'btn-primary') + ' btn-block" data-act="pick-members">👥 参加メンバーを' + n + '人まとめて選ぶ</button></div>' +
       '<div class="card" style="margin-top:8px;">' + rows + '</div>' +
       '<div class="hint" style="padding:8px 20px 0;">上から席順(東→南→西→北の順に反時計回り)。一番上が起家です</div>' +
       layoutHtml +
@@ -2647,6 +2655,7 @@ const ui = (function () {
         S.setup.seatPlayerIds = new Array(seatCountOf(b.dataset.mode)).fill(null);
         S.setup.emptySeatSide = 'top';
         S.setup.bottomIdx = 0;
+        S.setup.layPicked = null;
         render();
       })
     );
@@ -2698,13 +2707,15 @@ const ui = (function () {
     };
     if (q('[data-act="open-roster"]')) q('[data-act="open-roster"]').onclick = () => openRosterManage();
     if (q('#setup-layout')) {
-      const st = { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx || 0, emptySeatSide: S.setup.emptySeatSide };
+      const st = { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx || 0, emptySeatSide: S.setup.emptySeatSide, picked: S.setup.layPicked };
       bindSeatLayout(q('#setup-layout'), st, () => {
         S.setup.bottomIdx = st.bottomIdx;
         S.setup.emptySeatSide = st.emptySeatSide;
+        S.setup.layPicked = st.picked;
         render();
       });
     }
+    if (q('[data-act="pick-members"]')) q('[data-act="pick-members"]').onclick = () => openMemberMultiPicker();
     if (q('[data-act="resume-game"]')) q('[data-act="resume-game"]').onclick = () => {
       S.game = storage.getActiveGame();
       navigate('#/game');
@@ -2739,6 +2750,66 @@ const ui = (function () {
   }
 
   // ---- roster picker (participant selection) ----
+  // v2.2.2: 参加メンバーをまとめて選ぶ。選んだ順に空いている席へ入れる(選び直しで残った人は今の席のまま)
+  function openMemberMultiPicker() {
+    const n = seatCountOf(S.setup.mode);
+    let sel = S.setup.seatPlayerIds.filter((x) => x);
+    const overlay = openSheet(
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>参加メンバー</h2><span></span></div>' +
+      '<div class="sheet-body" id="ms-body"></div>' +
+      '<div style="padding:10px 14px calc(14px + var(--safe-bottom, 0px));border-top:1px solid var(--line);"><button class="btn btn-primary btn-block" data-ms-ok></button></div>',
+      { full: true }
+    );
+    const body = overlay.querySelector('#ms-body');
+    const okBtn = overlay.querySelector('[data-ms-ok]');
+    const draw = () => {
+      const list = S.players.filter((p) => !p.archived && !p.deleted);
+      body.innerHTML =
+        '<div class="hint" style="padding:10px 20px 0;">' + n + '人をタップして選んでください(選んだ順に東・南・西' + (n === 4 ? '・北' : '') + 'の空いた席に入ります。席と起家はあとで決められます)</div>' +
+        '<div class="card" style="margin-top:10px;">' +
+        (list.length
+          ? list.map((p) => {
+              const k = sel.indexOf(p.id);
+              return '<div class="ms-row' + (k >= 0 ? ' on' : '') + '" data-ms="' + p.id + '"><span class="ms-no">' + (k >= 0 ? k + 1 : '') + '</span><span class="ms-name">' + p.name + '</span></div>';
+            }).join('')
+          : '<div class="list-row"><div class="label" style="color:var(--sub);">名簿が空です</div></div>') +
+        '</div>' +
+        '<div style="padding:14px;"><button class="btn btn-ghost btn-block" data-ms-new>+ 新しいプレイヤーを追加</button></div>';
+      okBtn.textContent = sel.length === n ? 'この' + n + '人で決定' : sel.length + ' / ' + n + '人';
+      okBtn.disabled = sel.length !== n;
+      body.querySelectorAll('[data-ms]').forEach((row) =>
+        row.addEventListener('click', () => {
+          const id = row.dataset.ms;
+          if (sel.includes(id)) sel = sel.filter((x) => x !== id);
+          else if (sel.length < n) sel.push(id);
+          else {
+            toast(n + '人まで選べます');
+            return;
+          }
+          draw();
+        })
+      );
+      body.querySelector('[data-ms-new]').onclick = () =>
+        promptNewPlayer((p) => {
+          if (sel.length < n) sel.push(p.id);
+          draw();
+        });
+    };
+    okBtn.onclick = () => {
+      if (sel.length !== n) return;
+      const arr = S.setup.seatPlayerIds.map((pid) => (pid && sel.includes(pid) ? pid : null));
+      sel.filter((id) => !arr.includes(id)).forEach((id) => {
+        arr[arr.indexOf(null)] = id;
+      });
+      S.setup.seatPlayerIds = arr;
+      S.setup.layPicked = null;
+      closeOverlay(overlay);
+      render();
+    };
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    draw();
+  }
+
   function openRosterPicker(onSelect) {
     const listHtml = S.players
       .filter((p) => !p.archived && !p.deleted)
@@ -3079,7 +3150,7 @@ const ui = (function () {
     const cells = { top: '', left: '', right: '', bottom: '' };
     names.forEach((nm, i) => {
       cells[pos[i]] =
-        '<div class="tm-seat' + (i === st.bottomIdx ? ' me' : '') + '"><span class="tm-wind">' + windOf(mode, i) + '</span>' + nm +
+        '<div class="tm-seat' + (i === st.bottomIdx ? ' me' : '') + (st.picked === i ? ' picked' : '') + '" data-lay-cell="' + i + '"><span class="tm-wind">' + windOf(mode, i) + '</span>' + nm +
         (i === 0 ? '<span class="tm-k">起家</span>' : '') + '</div>';
     });
     const cell = (side) => '<div class="tm-' + side + '" style="max-width:100%;">' + (cells[side] || '<div class="tm-seat empty">空席</div>') + '</div>';
@@ -3090,12 +3161,26 @@ const ui = (function () {
     const emptyLabel = { top: '上', left: '左', right: '右' }[st.emptySeatSide || 'top'];
     return (
       '<div class="tmap">' + cell('top') + cell('left') + '<div class="tm-table">卓</div>' + cell('right') + cell('bottom') + '</div>' +
+      '<div class="tm-label" style="text-align:center;padding-top:2px;">' + (st.picked != null ? '入れ替える相手をタップ' : '名前を2人タップすると席を入れ替えます') + '</div>' +
       '<div class="tm-label">手前(画面の下)に座る人</div>' + chipRow('data-lay-bottom', st.bottomIdx) +
       '<div class="tm-label">起家(東1局の親)</div>' + chipRow('data-lay-dealer', 0) +
       (mode === 'sanma' ? '<div class="chips" style="padding-top:6px;"><button class="chip" data-lay-empty>🪑 空席 ' + emptyLabel + '</button></div>' : '')
     );
   }
   function bindSeatLayout(root, st, rerender) {
+    // 配置図で2人をタップ → 席を入れ替え
+    root.querySelectorAll('[data-lay-cell]').forEach((c) =>
+      c.addEventListener('click', () => {
+        const i = +c.dataset.layCell;
+        if (st.picked == null) st.picked = i;
+        else {
+          const j = st.picked;
+          st.picked = null;
+          if (i !== j) [st.arr[i], st.arr[j]] = [st.arr[j], st.arr[i]];
+        }
+        rerender();
+      })
+    );
     root.querySelectorAll('[data-lay-bottom]').forEach((b) =>
       b.addEventListener('click', () => {
         st.bottomIdx = +b.dataset.layBottom;
