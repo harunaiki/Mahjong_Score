@@ -93,6 +93,16 @@ input,select{font-family:inherit;}
 .chips{display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px;}
 .chip{padding:8px 14px;border-radius:20px;background:#eef0f4;font-size:14px;font-weight:600;color:var(--text);}
 .chip.selected{background:var(--accent);color:#fff;}
+/* v2.2.1: 卓の配置図(席・表示の修正) */
+.tmap{display:grid;grid-template-columns:1fr 1.1fr 1fr;grid-template-rows:auto 64px auto;gap:6px;align-items:center;justify-items:center;padding:12px 14px 4px;max-width:360px;margin:0 auto;}
+.tmap .tm-table{grid-area:2/2;width:100%;height:100%;border-radius:10px;background:radial-gradient(ellipse at center,var(--green-felt) 0%,var(--green-felt-dark) 100%);color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;}
+.tmap .tm-top{grid-area:1/2;} .tmap .tm-left{grid-area:2/1;} .tmap .tm-right{grid-area:2/3;} .tmap .tm-bottom{grid-area:3/2;}
+.tm-seat{font-size:13px;font-weight:700;text-align:center;line-height:1.3;padding:4px 6px;border-radius:8px;background:#eef0f4;max-width:100%;overflow:hidden;text-overflow:ellipsis;}
+.tm-seat .tm-wind{display:inline-block;margin-right:4px;color:var(--accent);}
+.tm-seat .tm-k{display:block;font-size:10px;font-weight:800;color:#3d2b00;background:var(--gold);border-radius:6px;padding:0 5px;margin-top:2px;}
+.tm-seat.me{outline:2px solid var(--accent);}
+.tm-seat.empty{background:none;color:var(--sub);font-weight:400;}
+.tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
 
 .empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -365,7 +375,7 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.2.1';
 const SPEC_VERSION = '2.2';
 const BUILD_DATE = '2026-12-05';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -1101,7 +1111,33 @@ const engine = (function () {
     });
   }
 
-  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts, eventDeltas };
+  // v2.2.1(F-12): 席順の修正。perm[新しい席] = 元の席。対局を新しい席順で最初から行ったものとして、
+  // 全イベントの席番号を付け替え(同じ人の行動として残す)、局・本場の記録も再生し直して付け直す。元の対局は変更しない。
+  function remapSeats(game, perm) {
+    const winds = ['E', 'S', 'W', 'N'];
+    const toNew = [];
+    perm.forEach((o, i) => { toNew[o] = i; });
+    const m = (x) => (typeof x === 'number' && toNew[x] != null ? toNew[x] : x);
+    const g = Object.assign({}, game);
+    g.seats = perm.map((o, i) => Object.assign({}, game.seats[o], { wind: winds[i] }));
+    g.events = (game.events || []).map((ev) => {
+      const e = Object.assign({}, ev);
+      if ('seat' in e) e.seat = m(e.seat);
+      if ('loserSeat' in e) e.loserSeat = m(e.loserSeat);
+      if (Array.isArray(e.tenpaiSeats)) e.tenpaiSeats = e.tenpaiSeats.map(m);
+      if (Array.isArray(e.winners)) e.winners = e.winners.map((w) => Object.assign({}, w, { seat: m(w.seat) }));
+      return e;
+    });
+    let s = initialState(g);
+    g.events.forEach((e) => {
+      if ('kyoku' in e) e.kyoku = kyokuLabel(s);
+      if ('honba' in e) e.honba = s.honba;
+      s = applyEvent(s, g, e);
+    });
+    return g;
+  }
+
+  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts, eventDeltas, remapSeats };
 })();
 
 // ==== storage ==== (localStorage, all values JSON strings)
@@ -1902,7 +1938,7 @@ const ui = (function () {
 
   const S = {
     players: storage.getPlayers(),
-    setup: { mode: 'yonma', seatPlayerIds: [null, null, null, null], emptySeatSide: 'top' },
+    setup: { mode: 'yonma', seatPlayerIds: [null, null, null, null], emptySeatSide: 'top', bottomIdx: 0 },
     game: storage.getActiveGame(),
     pendingResult: null,
     resultSubtab: 'result',
@@ -2563,11 +2599,12 @@ const ui = (function () {
         );
       })
       .join('');
-    const emptySeatLabel = { top: '上', left: '左', right: '右' }[S.setup.emptySeatSide || 'top'];
-    const emptySeatChipHtml =
-      mode === 'sanma'
-        ? '<div class="chips"><button class="chip" data-act="cycle-empty-seat">🪑 空席 ' + emptySeatLabel + '</button></div>'
-        : '';
+    if (!(S.setup.bottomIdx >= 0 && S.setup.bottomIdx < n)) S.setup.bottomIdx = 0;
+    const layoutHtml =
+      '<div class="section-title">卓の配置(画面での表示位置)</div><div class="card" id="setup-layout">' +
+      seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')),
+        { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide }) +
+      '</div>';
     const allFilled = S.setup.seatPlayerIds.every((x) => x) && new Set(S.setup.seatPlayerIds).size === n;
     return (
       topbar(
@@ -2586,9 +2623,9 @@ const ui = (function () {
         .join('') +
       '</div>' +
       '<div class="card" style="margin-top:8px;">' + rows + '</div>' +
-      emptySeatChipHtml +
+      '<div class="hint" style="padding:8px 20px 0;">上から席順(東→南→西→北の順に反時計回り)。一番上が起家です</div>' +
+      layoutHtml +
       sessionBannerHtml() +
-      '<div class="hint" style="padding:12px 20px 0;">一番上のプレイヤーが対局画面の下側(自分位置)に配置されます</div>' +
       (resumeGame
         ? '<div class="section-title">中断中の対局</div><div class="card"><div class="list-row tap" data-act="resume-game"><div class="label">' +
           engine.kyokuLabel(engine.deriveState(resumeGame)) + ' ・ ' + resumeGame.seats.map((s) => playerName(s.playerId)).join('/') +
@@ -2609,6 +2646,7 @@ const ui = (function () {
         S.setup.mode = b.dataset.mode;
         S.setup.seatPlayerIds = new Array(seatCountOf(b.dataset.mode)).fill(null);
         S.setup.emptySeatSide = 'top';
+        S.setup.bottomIdx = 0;
         render();
       })
     );
@@ -2659,12 +2697,14 @@ const ui = (function () {
       render();
     };
     if (q('[data-act="open-roster"]')) q('[data-act="open-roster"]').onclick = () => openRosterManage();
-    if (q('[data-act="cycle-empty-seat"]')) q('[data-act="cycle-empty-seat"]').onclick = () => {
-      const cycle = ['top', 'left', 'right'];
-      const idx = cycle.indexOf(S.setup.emptySeatSide || 'top');
-      S.setup.emptySeatSide = cycle[(idx + 1) % cycle.length];
-      render();
-    };
+    if (q('#setup-layout')) {
+      const st = { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx || 0, emptySeatSide: S.setup.emptySeatSide };
+      bindSeatLayout(q('#setup-layout'), st, () => {
+        S.setup.bottomIdx = st.bottomIdx;
+        S.setup.emptySeatSide = st.emptySeatSide;
+        render();
+      });
+    }
     if (q('[data-act="resume-game"]')) q('[data-act="resume-game"]').onclick = () => {
       S.game = storage.getActiveGame();
       navigate('#/game');
@@ -2686,6 +2726,7 @@ const ui = (function () {
       rules,
       seats,
       emptySeatSide: mode === 'sanma' ? S.setup.emptySeatSide || 'top' : undefined,
+      bottomSeat: S.setup.bottomIdx || 0, // v2.2.1: 手前(画面下)に表示する席
       sessionId: activeSession ? activeSession.id : undefined,
       startedAt: Date.now(),
       events: [],
@@ -3021,18 +3062,69 @@ const ui = (function () {
   // =================================================================
   // GAME SCREEN (#/game)
   // =================================================================
+  // 席index→画面上の位置。席順(東南西北…)は 下→右→上→左 の反時計回り。
+  // v2.2.1: g.bottomSeat(手前=画面下に表示する席。既定0=起家)で全体を回す。3人麻雀は空席の辺を飛ばす。
   function panelPositions(g) {
-    const order = ['bottom', 'right', 'top', 'left']; // 座席index0=bottom固定、以降この順で割当
-    if (g.mode === 'sanma') {
-      const empty = g.emptySeatSide || 'top';
-      return order.filter((s) => s !== empty);
-    }
-    return order; // 4人麻雀・4人3麻は4辺(4人3麻は抜け番を動的に非表示)
+    const order = ['bottom', 'right', 'top', 'left'];
+    const sides = g.mode === 'sanma' ? order.filter((s) => s !== (g.emptySeatSide || 'top')) : order; // 4人3麻は4辺(抜け番を動的に非表示)
+    const n = sides.length;
+    const b = (((g.bottomSeat || 0) % n) + n) % n;
+    return sides.map((_, i) => sides[(i - b + n) % n]);
+  }
+
+  // ---- v2.2.1: 卓の配置図と「手前」「起家」の選択(参加者画面・対局中の席・表示の修正で共用) ----
+  // st = { arr: 席順の配列(席0=起家), bottomIdx: 手前の席, emptySeatSide }、names = 席ごとの表示名
+  function seatLayoutHtml(mode, names, st) {
+    const pos = panelPositions({ mode, emptySeatSide: st.emptySeatSide, bottomSeat: st.bottomIdx });
+    const cells = { top: '', left: '', right: '', bottom: '' };
+    names.forEach((nm, i) => {
+      cells[pos[i]] =
+        '<div class="tm-seat' + (i === st.bottomIdx ? ' me' : '') + '"><span class="tm-wind">' + windOf(mode, i) + '</span>' + nm +
+        (i === 0 ? '<span class="tm-k">起家</span>' : '') + '</div>';
+    });
+    const cell = (side) => '<div class="tm-' + side + '" style="max-width:100%;">' + (cells[side] || '<div class="tm-seat empty">空席</div>') + '</div>';
+    const chipRow = (attr, selIdx) =>
+      '<div class="chips" style="padding-top:6px;">' +
+      names.map((nm, i) => '<button class="chip' + (i === selIdx ? ' selected' : '') + '" ' + attr + '="' + i + '">' + nm + '</button>').join('') +
+      '</div>';
+    const emptyLabel = { top: '上', left: '左', right: '右' }[st.emptySeatSide || 'top'];
+    return (
+      '<div class="tmap">' + cell('top') + cell('left') + '<div class="tm-table">卓</div>' + cell('right') + cell('bottom') + '</div>' +
+      '<div class="tm-label">手前(画面の下)に座る人</div>' + chipRow('data-lay-bottom', st.bottomIdx) +
+      '<div class="tm-label">起家(東1局の親)</div>' + chipRow('data-lay-dealer', 0) +
+      (mode === 'sanma' ? '<div class="chips" style="padding-top:6px;"><button class="chip" data-lay-empty>🪑 空席 ' + emptyLabel + '</button></div>' : '')
+    );
+  }
+  function bindSeatLayout(root, st, rerender) {
+    root.querySelectorAll('[data-lay-bottom]').forEach((b) =>
+      b.addEventListener('click', () => {
+        st.bottomIdx = +b.dataset.layBottom;
+        rerender();
+      })
+    );
+    // 起家の変更 = 座り方はそのままで席番号を回す(手前の人も変わらない)
+    root.querySelectorAll('[data-lay-dealer]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const k = +b.dataset.layDealer;
+        const n = st.arr.length;
+        if (!k) return;
+        const rotated = st.arr.slice(k).concat(st.arr.slice(0, k));
+        st.arr.splice(0, n, ...rotated);
+        st.bottomIdx = (st.bottomIdx - k + n) % n;
+        rerender();
+      })
+    );
+    const em = root.querySelector('[data-lay-empty]');
+    if (em) em.onclick = () => {
+      const cycle = ['top', 'left', 'right'];
+      st.emptySeatSide = cycle[(cycle.indexOf(st.emptySeatSide || 'top') + 1) % cycle.length];
+      rerender();
+    };
   }
 
   function seatHtml(g, st, i, pos) {
     const isDealer = st.dealerIdx === i;
-    const isKihonten = i === 0; // 起家(固定席、席移動は簡略化のため未反映)
+    const isKihonten = i === 0; // 起家(席0。席・表示の修正で席順を変えた場合も席0が起家)
     const isTop = st.points[i] === Math.max(...st.points);
     const riichiOn = st.riichi[i];
     const isWareme = st.waremeSeat === i;
@@ -3982,7 +4074,7 @@ const ui = (function () {
       (chipEnabled ? '<button data-m="chip">チップ精算</button>' : '') +
       '<button data-m="editinfo">対局情報修正</button>' +
       '<button data-m="midsettings">対局中設定</button>' +
-      '<button data-m="seatmove">席の移動</button>' +
+      '<button data-m="seatmove">席・表示の修正</button>' +
       '<button class="cancel" data-close2>閉じる</button>' +
       '</div>'
     );
@@ -4019,8 +4111,78 @@ const ui = (function () {
     };
     overlay.querySelector('[data-m="seatmove"]').onclick = () => {
       closeOverlay(overlay);
-      toast('席の移動は次バージョンで対応予定です');
+      openSeatLayoutEditor();
     };
+  }
+
+  // ---- v2.2.1: 席・表示の修正(F-12) ----
+  // 表示位置(手前・空席の辺)は表示だけの変更。席順・起家の変更は「最初からその席順だった」ものとして
+  // 全イベントの席番号を付け替え、これまでの局を計算し直す(点数・親が変わることがある)。
+  function openSeatLayoutEditor() {
+    const g = S.game;
+    const n = g.seats.length;
+    const st = { arr: g.seats.map((_, i) => i), bottomIdx: g.bottomSeat || 0, emptySeatSide: g.emptySeatSide };
+    const overlay = openSheet(
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>席・表示の修正</h2><span></span></div>' +
+      '<div class="sheet-body" id="sle-body"></div>',
+      { full: true }
+    );
+    const body = overlay.querySelector('#sle-body');
+    const draw = () => {
+      const names = st.arr.map((o) => playerName(g.seats[o].playerId));
+      const orderChanged = st.arr.some((o, i) => o !== i);
+      const rows = names
+        .map((nm, i) =>
+          '<div class="pl-row"><div class="wind-badge">' + windOf(g.mode, i) + '</div><div class="pl-name">' + nm + '</div>' +
+          '<div class="pl-move"><button data-sle-up="' + i + '" ' + (i === 0 ? 'disabled style="opacity:.3;"' : '') + '>∧</button>' +
+          '<button data-sle-down="' + i + '" ' + (i === n - 1 ? 'disabled style="opacity:.3;"' : '') + '>∨</button></div></div>'
+        )
+        .join('');
+      body.innerHTML =
+        '<div class="card" style="margin-top:10px;">' + seatLayoutHtml(g.mode, names, st) + '</div>' +
+        '<div class="section-title">席順(上から東→南→西→北。一番上が起家)</div>' +
+        '<div class="card">' + rows + '</div>' +
+        (orderChanged && g.events.length
+          ? '<div class="hint" style="padding:10px 20px 0;color:var(--red);">席順・起家を変えると、これまでの局をこの席順で計算し直します(親や点数が変わることがあります)</div>'
+          : '<div class="hint" style="padding:10px 20px 0;">手前・空席の位置の変更は表示だけで、点数には影響しません</div>') +
+        '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-sle-apply>適用</button></div>';
+      bindSeatLayout(body, st, draw);
+      body.querySelectorAll('[data-sle-up]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const i = +b.dataset.sleUp;
+          if (i > 0) [st.arr[i - 1], st.arr[i]] = [st.arr[i], st.arr[i - 1]];
+          draw();
+        })
+      );
+      body.querySelectorAll('[data-sle-down]').forEach((b) =>
+        b.addEventListener('click', () => {
+          const i = +b.dataset.sleDown;
+          if (i < n - 1) [st.arr[i + 1], st.arr[i]] = [st.arr[i], st.arr[i + 1]];
+          draw();
+        })
+      );
+      body.querySelector('[data-sle-apply]').onclick = () => {
+        const apply = () => {
+          applySeatLayout(g, st.arr, st.bottomIdx, st.emptySeatSide);
+          saveActiveGame();
+          closeOverlay(overlay);
+          render();
+          toast('席・表示を修正しました');
+        };
+        if (orderChanged && g.events.length) {
+          confirmDialog('席順を修正', 'これまでの局を新しい席順で計算し直します。よろしいですか?', '修正する', apply, false);
+        } else apply();
+      };
+    };
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    draw();
+  }
+
+  function applySeatLayout(g, perm, bottomIdx, emptySeatSide) {
+    if (perm.some((o, i) => o !== i)) Object.assign(g, engine.remapSeats(g, perm));
+    g.bottomSeat = bottomIdx;
+    if (g.mode === 'sanma') g.emptySeatSide = emptySeatSide || 'top';
+    return g;
   }
 
   function openAdjustSeatPicker() {
@@ -6511,6 +6673,30 @@ const selftest = (function () {
           if (backup == null) localStorage.removeItem('mj.sync.queue');
           else localStorage.setItem('mj.sync.queue', backup);
         }
+      }
+
+      // TC-15 (v2.2.1 F-12 席順の修正)
+      {
+        const g = mkGame('yonma', {}, [
+          { type: 'RIICHI', seat: 2 },
+          { type: 'WIN', winners: [{ seat: 0, han: 2, fu: 30 }], method: 'ron', loserSeat: 1 }, // 親(席0)のロン → 連荘
+          { type: 'DRAW', tenpaiSeats: [3] },
+        ]);
+        g.seats = g.seats.map((x, i) => Object.assign({}, x, { playerId: 'p' + i }));
+        const before = engine.deriveState(g);
+        // 起家を元の席1の人に変更(座り方はそのまま=回転)
+        const r = engine.remapSeats(g, [1, 2, 3, 0]);
+        checkBool('TC-15-1 席0は元の席1の人', r.seats[0].playerId === 'p1');
+        check('TC-15-2 イベントの席番号を付け替え(リーチ)', r.events[0].seat, 1);
+        check('TC-15-3 ロンの和了者・放銃者を付け替え', r.events[1].winners[0].seat * 10 + r.events[1].loserSeat, 30);
+        check('TC-15-4 テンパイ者を付け替え', r.events[2].tenpaiSeats[0], 2);
+        const after = engine.deriveState(r);
+        // 元の席0の人(新しい席3)は子のロンになる: 2翻30符 子=2000
+        check('TC-15-5 元の起家は子として再計算(子ロン2000+供託1000、流局ノーテン-1000)', after.points[3], 25000 + 2000 + 1000 - 1000);
+        check('TC-15-6 合計は不変', after.points.reduce((x, y) => x + y, 0) + after.sticks * 1000, 100000);
+        checkBool('TC-15-7 元の対局は変更しない', g.seats[0].playerId === 'p0' && g.events[0].seat === 2 && before.points[0] === engine.deriveState(g).points[0]);
+        const id = engine.remapSeats(g, [0, 1, 2, 3]);
+        checkBool('TC-15-8 同じ席順なら結果は同じ', engine.deriveState(id).points.join(',') === before.points.join(','));
       }
     }
 
