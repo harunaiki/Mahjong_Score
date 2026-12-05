@@ -365,7 +365,7 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const SPEC_VERSION = '2.1';
 const BUILD_DATE = '2026-07-20';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -391,7 +391,8 @@ const domain = (function () {
     if (han >= 6) return 3000;
     if (han === 5) return 2000;
     let bp = fu * Math.pow(2, 2 + han);
-    if (kiriageMangan && bp >= 2000) return 2000;
+    // K-4: 切り上げ満貫は基本点1920(4翻30符・3翻60符)を満貫(2000)に切り上げる
+    if (kiriageMangan && bp >= 1920) return 2000;
     if (bp > 2000) bp = 2000;
     return bp;
   }
@@ -402,7 +403,8 @@ const domain = (function () {
 
   // Returns payment breakdown for a win, before honba.
   // role: 'dealer' | 'child', method: 'ron' | 'tsumo'
-  // returns { total, perPayer: {dealer?, child?, childEach?} }
+  // opts: { kiriageMangan?: boolean, noTsumoLoss?: boolean(3人打ちのツモ損無し) }
+  // returns { total, detail: {payer?, dealerPays?, childPays?, childEach?}, allSame? }
   function winPayments(han, fu, role, method, opts) {
     opts = opts || {};
     const kiriage = !!opts.kiriageMangan;
@@ -414,11 +416,23 @@ const domain = (function () {
     } else {
       // tsumo
       if (role === 'dealer') {
-        const each = ceil100(bp * 2);
+        let each = ceil100(bp * 2);
+        if (opts.noTsumoLoss) {
+          // K-5: 不在の子1人分(each)を2人で折半して上乗せ
+          each += ceil100(each / 2);
+          return { total: each * 2, detail: { childEach: each }, allSame: true };
+        }
         return { total: each * 3, detail: { childEach: each }, allSame: true };
       } else {
-        const fromDealer = ceil100(bp * 2);
-        const fromChild = ceil100(bp * 1);
+        let fromDealer = ceil100(bp * 2);
+        let fromChild = ceil100(bp * 1);
+        if (opts.noTsumoLoss) {
+          // K-5: 不在の子1人分(fromChild)を親と子で折半して上乗せ
+          const add = ceil100(fromChild / 2);
+          fromDealer += add;
+          fromChild += add;
+          return { total: fromDealer + fromChild, detail: { dealerPays: fromDealer, childPays: fromChild } };
+        }
         return {
           total: fromDealer + fromChild * 2,
           detail: { dealerPays: fromDealer, childPays: fromChild },
@@ -615,6 +629,15 @@ const domain = (function () {
       rankCursor += size;
     });
 
+    // K-9: チョンボ(精算時pt減算)。extras.chomboPt = [{seat, pt, others:[seat]}]
+    const chomboPt = {};
+    (extras.chomboPt || []).forEach((c) => {
+      const others = (c.others || []).filter((o) => o !== c.seat);
+      if (!c.pt || others.length === 0) return;
+      chomboPt[c.seat] = (chomboPt[c.seat] || 0) - c.pt;
+      const shares = splitWithRemainder(c.pt, others.length);
+      others.forEach((o, i) => (chomboPt[o] = (chomboPt[o] || 0) + shares[i]));
+    });
     // 8.5.1/8.5.2: 焼き鳥pt・箱下ボーナスptを順位確定後に加算(bonusPtとして計上)
     const yakitoriPt = rules.yakitori && rules.yakitori.enabled
       ? yakitoriSettlement(seatsInRankOrder, extras.yakitoriSeats, rules.yakitori.method || 'share', rules.yakitori.penaltyPt)
@@ -623,7 +646,7 @@ const domain = (function () {
       ? bustBonusSettlement(seatsInRankOrder, finalPointsBySeat, extras.bustCausedBy, rules.bustBonus.pt)
       : {};
     results.forEach((r) => {
-      const bonusPt = Math.round((((yakitoriPt[r.seat] || 0) + (bustBonusPt[r.seat] || 0)) * 10)) / 10;
+      const bonusPt = Math.round((((yakitoriPt[r.seat] || 0) + (bustBonusPt[r.seat] || 0) + (chomboPt[r.seat] || 0)) * 10)) / 10;
       r.bonusPt = bonusPt;
       r.totalPtExact = r.rawPt + r.umaPt + r.okaPt + bonusPt;
     });
@@ -674,9 +697,10 @@ const domain = (function () {
   function advanceKyoku(s) {
     s.kyokuNum += 1;
     if (s.kyokuNum > 4) {
-      s.kyokuNum = 1;
       const idx = ROUND_ORDER.indexOf(s.round);
-      s.round = ROUND_ORDER[Math.min(idx + 1, ROUND_ORDER.length - 1)];
+      if (idx >= ROUND_ORDER.length - 1) return; // 北4局の次は無い(kyokuNum=5のまま=全局消化)
+      s.kyokuNum = 1;
+      s.round = ROUND_ORDER[idx + 1];
     }
   }
 
@@ -688,7 +712,28 @@ const domain = (function () {
     const lastRound = rules.length === 'tonpu' ? 'E' : rules.length === 'hanchan' ? 'S' : 'W';
     const idx = ROUND_ORDER.indexOf(state.round);
     const lastIdx = ROUND_ORDER.indexOf(lastRound);
-    return idx > lastIdx || (idx === lastIdx && state.kyokuNum > 4);
+    const pastRegular = idx > lastIdx || (idx === lastIdx && state.kyokuNum > 4);
+    if (!pastRegular) return false;
+    // K-7: 延長戦(西入・北入)。規定局消化後、全員が規定点未満なら続行し、
+    // 誰かが規定点に到達した局の終了時点で終了。北4局を消化したら必ず終了。
+    const allRoundsDone = idx === ROUND_ORDER.length - 1 && state.kyokuNum > 4;
+    if (rules.extension && rules.extension.enabled && Array.isArray(state.points) && !allRoundsDone) {
+      const threshold = rules.extension.threshold;
+      return state.points.some((p) => p >= threshold);
+    }
+    return true;
+  }
+
+  // K-2: 終局時に残った供託をトップ(持ち点最上位。同点は席順が早い方)に加算した持ち点配列を返す
+  function awardLeftoverSticks(points, sticks) {
+    const out = points.slice();
+    if (!sticks || sticks <= 0 || out.length === 0) return out;
+    let top = 0;
+    out.forEach((p, i) => {
+      if (p > out[top]) top = i;
+    });
+    out[top] += sticks * 1000;
+    return out;
   }
 
   // ---- 6.14.3 場代精算(F-34。唯一の正) ----
@@ -752,6 +797,7 @@ const domain = (function () {
     ROUND_ORDER,
     venueSettlement,
     venueTransfers,
+    awardLeftoverSticks,
     yakitoriSettlement,
     bustBonusSettlement,
     splitWithRemainder,
@@ -804,9 +850,9 @@ const engine = (function () {
     return JSON.parse(JSON.stringify(s));
   }
 
-  // 割目(7.5): 割れ目席が絡む1対1の授受を2倍にする。ツモ・流局・チョンボ等の
-  // 多者間精算は「誰と誰の間の授受か」が一意でないため、本実装では簡略化として
-  // 倍率を適用せず素点のまま処理する(割目はデフォルト無効のローカルルールのため)。
+  // 割目(7.5): 割れ目席が絡む授受を2倍にする。ロン・ツモ・本場・流局罰符・チョンボを
+  // すべて「支払者→受取者」の1対1の授受に分解し、各授受に倍率を掛ける(K-8)。
+  // リーチ棒(供託)の授受は倍にしない。
   function waremeMult(s, game, seatA, seatB) {
     if (!game.rules.wareme || s.waremeSeat < 0) return 1;
     return seatA === s.waremeSeat || seatB === s.waremeSeat ? 2 : 1;
@@ -815,6 +861,17 @@ const engine = (function () {
     const mult = waremeMult(s, game, from, to);
     s.points[from] -= amount * mult;
     s.points[to] += amount * mult;
+  }
+  function isWaremeActive(s, game) {
+    return !!game.rules.wareme && s.waremeSeat >= 0;
+  }
+
+  // 和了点計算のオプション(K-4 切り上げ満貫 / K-5 3人打ちのツモ損無し)
+  function paymentOpts(game) {
+    return {
+      kiriageMangan: !!game.rules.kiriageMangan,
+      noTsumoLoss: game.mode !== 'yonma' && game.rules.tsumoLoss === false,
+    };
   }
 
   function applyEvent(state, game, ev) {
@@ -839,10 +896,18 @@ const engine = (function () {
       case 'DRAW': {
         const active = activeSeats(s, game);
         const penaltyTotal = game.rules.notenPenaltyTotal;
-        const delta = domain.drawSettlement(penaltyTotal, ev.tenpaiSeats, active);
-        active.forEach((seat) => {
-          s.points[seat] += delta[seat] || 0;
-        });
+        const tenpai = active.filter((x) => ev.tenpaiSeats.includes(x));
+        const noten = active.filter((x) => !ev.tenpaiSeats.includes(x));
+        if (isWaremeActive(s, game) && !ev.special && tenpai.length > 0 && noten.length > 0) {
+          // K-8: ノーテン者→テンパイ者の各組で 総額/(テンパイ数×ノーテン数) を授受(割れ目が絡む組は2倍)
+          const pairAmount = penaltyTotal / (tenpai.length * noten.length);
+          noten.forEach((from) => tenpai.forEach((to) => transfer(s, game, from, to, pairAmount)));
+        } else {
+          const delta = domain.drawSettlement(penaltyTotal, ev.tenpaiSeats, active);
+          active.forEach((seat) => {
+            s.points[seat] += delta[seat] || 0;
+          });
+        }
         const dealerSeatPhysical = active.includes(s.dealerIdx) ? s.dealerIdx : active[0];
         const dealerTenpai = ev.special ? true : ev.tenpaiSeats.includes(s.dealerIdx);
         const next = domain.nextStateAfterDraw(
@@ -869,7 +934,7 @@ const engine = (function () {
           if (w.directPoints != null) {
             total = w.directPoints;
           } else {
-            const pay = domain.winPayments(w.han, w.fu, role, ev.method);
+            const pay = domain.winPayments(w.han, w.fu, role, ev.method, paymentOpts(game));
             total = pay.total;
             dealerPays = pay.detail.dealerPays;
             childPays = pay.detail.childPays;
@@ -884,30 +949,32 @@ const engine = (function () {
           } else {
             // tsumo: split among all OTHER active seats
             const others = active.filter((x) => x !== w.seat);
-            if (allSame) {
-              others.forEach((o) => {
-                s.points[o] -= childEach;
-              });
-              s.points[w.seat] += childEach * others.length;
+            if (w.directPoints != null) {
+              // 直接点数入力のツモ: 総額を支払者で均等割り(100点単位切り上げ)
+              const each = Math.ceil(total / others.length / 100) * 100;
+              others.forEach((o) => transfer(s, game, o, w.seat, each));
+            } else if (allSame) {
+              others.forEach((o) => transfer(s, game, o, w.seat, childEach));
             } else {
-              others.forEach((o) => {
-                const pay = o === s.dealerIdx ? dealerPays : childPays;
-                s.points[o] -= pay;
-                s.points[w.seat] += pay;
-              });
-              // 3人麻雀ツモ損無し設定は簡略化(2人分のみ収受がデフォルト仕様)
+              others.forEach((o) => transfer(s, game, o, w.seat, o === s.dealerIdx ? dealerPays : childPays));
             }
             const honbaEach = Math.ceil((honbaBonus / others.length) / 100) * 100;
-            others.forEach((o) => {
-              s.points[o] -= honbaEach;
-            });
-            s.points[w.seat] += honbaEach * others.length;
+            others.forEach((o) => transfer(s, game, o, w.seat, honbaEach));
           }
           s.stats[w.seat].wins += 1;
           s.everWon[w.seat] = true;
         });
-        // 供託: 和了者(先頭)が全額回収
+        // 供託: 頭ハネ(先頭の和了者)が回収。K-6: 「全員が獲得」設定の複数和了では、
+        // 各和了者が当局で自分が出したリーチ棒を回収し、残り(場の供託)は頭ハネ者が獲得する
         const firstWinner = ev.winners[0].seat;
+        if (game.rules.riichiStickReceiver === 'all' && ev.winners.length > 1) {
+          ev.winners.slice(1).forEach((w) => {
+            if (s.riichi[w.seat] && s.sticks > 0) {
+              s.points[w.seat] += 1000;
+              s.sticks -= 1;
+            }
+          });
+        }
         s.points[firstWinner] += s.sticks * 1000;
         s.sticks = 0;
         active.forEach((seat) => (s.riichi[seat] = false));
@@ -928,34 +995,23 @@ const engine = (function () {
         const active = activeSeats(s, game);
         const others = active.filter((x) => x !== offender);
         if (ev.penalty === 'mangan') {
-          if (isDealer) {
-            others.forEach((o) => {
-              s.points[o] += 4000;
-              s.points[offender] -= 4000;
-            });
-          } else {
-            others.forEach((o) => {
-              const amt = o === s.dealerIdx ? 4000 : 2000;
-              s.points[o] += amt;
-              s.points[offender] -= amt;
-            });
-          }
-        } else if (ev.penalty === 'fixed') {
           others.forEach((o) => {
-            s.points[o] += ev.value;
-            s.points[offender] -= ev.value;
+            const amt = isDealer || o === s.dealerIdx ? 4000 : 2000;
+            transfer(s, game, offender, o, amt);
           });
+        } else if (ev.penalty === 'fixed') {
+          others.forEach((o) => transfer(s, game, offender, o, ev.value || 0));
         }
-        // pt penalty (精算時pt減算) はゲーム終了時処理・ここでは未反映
+        // 'pt'(精算時pt減算)は持ち点を動かさず、終局時の精算で反映する(K-9。deriveExtrasFromEvents)
         s.stats[offender].chombo += 1;
-        // 局・本場据置き、リーチ棒は宣言者へ返却
+        // 局・本場据置き。当局のリーチ棒だけを宣言者へ返却し、前局からの繰越供託は残す(K-3)
         active.forEach((seat) => {
           if (s.riichi[seat]) {
             s.points[seat] += 1000;
             s.riichi[seat] = false;
+            s.sticks = Math.max(0, s.sticks - 1);
           }
         });
-        s.sticks = 0;
         break;
       }
       case 'WAREME_SET':
@@ -1030,7 +1086,7 @@ const engine = (function () {
     }
   }
 
-  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind };
+  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts };
 })();
 
 // ==== storage ==== (localStorage, all values JSON strings)
@@ -1090,6 +1146,7 @@ const storage = (function () {
       riichiStickReceiver: 'atamahane',
       tsumoLoss: true,
       kiriageMangan: false,
+      chombo: { method: 'mangan', fixedPoints: 3000, pt: 20 }, // K-9: チョンボの罰則(満貫払い/固定点数/精算時pt減算)
     };
     if (mode === 'yonma') {
       return Object.assign(base, { startPoints: 25000, returnPoints: 30000, uma: [10, 5, -5, -10] });
@@ -1447,7 +1504,7 @@ const stats = (function () {
           if (w.directPoints != null) total = w.directPoints;
           else {
             const role = w.seat === s.dealerIdx ? 'dealer' : 'child';
-            total = domain.winPayments(w.han, w.fu, role, ev.method).total;
+            total = domain.winPayments(w.han, w.fu, role, ev.method, engine.paymentOpts(game)).total;
           }
           sumWinPoints += total;
           winCount++;
@@ -2715,8 +2772,13 @@ const ui = (function () {
   function deriveExtrasFromEvents(game, st) {
     const yakitoriSeats = game.seats.map((_, i) => i).filter((i) => !st.everWon[i]);
     const bustCausedByMap = {};
+    const chomboPt = [];
     let s = engine.initialState(game);
     (game.events || []).forEach((ev) => {
+      if (ev.type === 'CHOMBO' && ev.penalty === 'pt' && ev.value) {
+        // K-9: 精算時pt減算。他家=チョンボ時点で卓についていた他の参加者
+        chomboPt.push({ seat: ev.seat, pt: ev.value, others: engine.activeSeats(s, game).filter((x) => x !== ev.seat) });
+      }
       const before = s.points.slice();
       s = engine.applyEvent(s, game, ev);
       s.points.forEach((p, seat) => {
@@ -2738,7 +2800,7 @@ const ui = (function () {
     (game.events || []).forEach((ev) => {
       if (ev.type === 'CHIP') chipCounts[ev.seat] = (chipCounts[ev.seat] || 0) + ev.delta;
     });
-    return { yakitoriSeats, bustCausedBy: Object.values(bustCausedByMap), chipCounts };
+    return { yakitoriSeats, bustCausedBy: Object.values(bustCausedByMap), chipCounts, chomboPt };
   }
 
   function buildResult(game, finalPoints, extras) {
@@ -3141,7 +3203,7 @@ const ui = (function () {
         const scoreLine = w.directPoints != null ? w.directPoints + '点' : w.han + '翻' + w.fu + '符';
         let payLine = w.directPoints + '点';
         if (w.directPoints == null) {
-          const pay = domain.winPayments(w.han, w.fu, isDealer ? 'dealer' : 'child', ev.method);
+          const pay = domain.winPayments(w.han, w.fu, isDealer ? 'dealer' : 'child', ev.method, engine.paymentOpts(game));
           if (ev.method === 'ron') payLine = fmtPts(pay.total) + '点';
           else if (pay.allSame) payLine = fmtPts(pay.detail.childEach) + '∀';
           else payLine = fmtPts(pay.detail.childPays) + '-' + fmtPts(pay.detail.dealerPays);
@@ -3155,7 +3217,15 @@ const ui = (function () {
       });
       const gameLines = [];
       if (preState.sticks > 0) {
-        gameLines.push('供託: ' + preState.sticks + '本 → ' + nm(ev.winners[0].seat) + 'が供託' + preState.sticks + '本を獲得');
+        if (game.rules.riichiStickReceiver === 'all' && ev.winners.length > 1) {
+          // K-6: 各和了者が自分のリーチ棒を回収し、残りは頭ハネ者
+          const back = ev.winners.slice(1).filter((w) => preState.riichi[w.seat]);
+          const rest = preState.sticks - back.length;
+          back.forEach((w) => gameLines.push('供託: ' + nm(w.seat) + 'が自分のリーチ棒1本を回収'));
+          if (rest > 0) gameLines.push('供託: 残り' + rest + '本 → ' + nm(ev.winners[0].seat) + '(頭ハネ)が獲得');
+        } else {
+          gameLines.push('供託: ' + preState.sticks + '本 → ' + nm(ev.winners[0].seat) + 'が供託' + preState.sticks + '本を獲得');
+        }
       }
       if (preState.honba > 0) {
         gameLines.push(preState.honba + '本場 → +' + game.rules.honbaValue * preState.honba + '点(' + (ev.method === 'ron' ? '放銃者負担' : '支払者で割り勘') + ')');
@@ -3195,7 +3265,7 @@ const ui = (function () {
       blocks.push('<div class="settle-info-block">' + gameLines.map((l) => '<div class="settle-info-line">' + l + '</div>').join('') + '</div>');
     } else if (ev.type === 'CHOMBO') {
       title = 'チョンボ情報';
-      const penaltyLabel = ev.penalty === 'mangan' ? '満貫払い' : ev.penalty === 'fixed' ? '固定点数(' + ev.value + '点)' : '精算時pt減算';
+      const penaltyLabel = ev.penalty === 'mangan' ? '満貫払い' : ev.penalty === 'fixed' ? '固定点数(他家へ各' + fmtPts(ev.value) + '点)' : '精算時pt減算(-' + ev.value + 'pt。終局時の精算で他家に山分け)';
       blocks.push(
         '<div class="settle-info-block">' +
         '<div class="settle-info-line">違反者: ' + nm(ev.seat) + '</div>' +
@@ -3372,7 +3442,7 @@ const ui = (function () {
     ];
 
     function fmtScore(han, fu) {
-      const pay = domain.winPayments(han, fu, role, method);
+      const pay = domain.winPayments(han, fu, role, method, engine.paymentOpts(S.game));
       if (method === 'ron') return fmtPts(pay.total) + '点';
       if (pay.allSame) return fmtPts(pay.detail.childEach) + '∀';
       return fmtPts(pay.detail.childPays) + '/' + fmtPts(pay.detail.dealerPays);
@@ -3472,7 +3542,7 @@ const ui = (function () {
       const isDealer = w.seat === preState.dealerIdx;
       let payDetail = null;
       if (w.directPoints == null) {
-        payDetail = domain.winPayments(w.han, w.fu, isDealer ? 'dealer' : 'child', ev.method);
+        payDetail = domain.winPayments(w.han, w.fu, isDealer ? 'dealer' : 'child', ev.method, engine.paymentOpts(S.game));
       }
       voice.speakWin({ type: 'WIN', winners: [w], method: ev.method }, payDetail, isDealer);
     });
@@ -3683,8 +3753,28 @@ const ui = (function () {
     );
   }
 
+  // K-9: チョンボ罰則設定(旧バージョンで保存したルールには無いので既定値で補う)
+  var CHOMBO_METHOD_LABEL = { mangan: '満貫払い', fixed: '固定点数', pt: '精算時pt減算' };
+  function chomboRule(rules) {
+    const d = { method: 'mangan', fixedPoints: 3000, pt: 20 };
+    return Object.assign(d, (rules && rules.chombo) || {});
+  }
+  function chomboRuleLabel(c) {
+    if (c.method === 'fixed') return '固定点数(各' + fmtPts(c.fixedPoints) + '点)';
+    if (c.method === 'pt') return '精算時pt減算(-' + c.pt + 'pt)';
+    return '満貫払い';
+  }
+
   function confirmChombo(seat) {
-    const ev = stampEvent({ type: 'CHOMBO', seat, penalty: 'mangan' });
+    // K-9: 罰則方式はルール設定(rules.chombo)に従う
+    const ch = chomboRule(S.game.rules);
+    const ev = stampEvent(
+      ch.method === 'fixed'
+        ? { type: 'CHOMBO', seat, penalty: 'fixed', value: ch.fixedPoints }
+        : ch.method === 'pt'
+          ? { type: 'CHOMBO', seat, penalty: 'pt', value: ch.pt }
+          : { type: 'CHOMBO', seat, penalty: 'mangan' }
+    );
     openSettlementConfirm(ev, {
       onBack: () => openChomboModal(),
       onConfirm: () => {
@@ -3938,7 +4028,9 @@ const ui = (function () {
 
   function endGame() {
     const st = engine.deriveState(S.game);
-    const finalPoints = S.game.seats.map((_, i) => ({ seat: i, points: st.points[i] }));
+    // K-2: 終局時に残った供託はトップが獲得する(8.3)
+    const endPoints = domain.awardLeftoverSticks(st.points, st.sticks);
+    const finalPoints = S.game.seats.map((_, i) => ({ seat: i, points: endPoints[i] }));
     const extras = deriveExtrasFromEvents(S.game, st);
     S.game.endedAt = Date.now();
     S.game.durationMin = Math.round((S.game.endedAt - S.game.startedAt) / 60000);
@@ -3985,7 +4077,7 @@ const ui = (function () {
             '<div class="rank-card">' +
             '<div class="rank-num r' + r.rank + '">' + r.rank + '</div>' +
             '<div class="rank-info"><div class="nm">' + nm + (r.yakitori ? ' 🐤' : '') + '</div>' +
-            '<div class="sub">最終 ' + fmtPts(r.finalPoints) + '点 ・ 素点' + fmtPt(r.rawPt) + ' ウマ' + fmtPt(r.umaPt) + (r.okaPt ? ' オカ' + fmtPt(r.okaPt) : '') + (r.yen != null ? ' ・ ' + r.yen.toLocaleString() + '円' : '') + '</div></div>' +
+            '<div class="sub">最終 ' + fmtPts(r.finalPoints) + '点 ・ 素点' + fmtPt(r.rawPt) + ' ウマ' + fmtPt(r.umaPt) + (r.okaPt ? ' オカ' + fmtPt(r.okaPt) : '') + (r.bonusPt ? ' 補正' + fmtPt(r.bonusPt) : '') + (r.yen != null ? ' ・ ' + r.yen.toLocaleString() + '円' : '') + '</div></div>' +
             '<div class="rank-pt ' + (r.totalPt >= 0 ? 'pos' : 'neg') + '">' + fmtPt(r.totalPt) + '</div>' +
             '</div>'
           );
@@ -4655,6 +4747,7 @@ const ui = (function () {
       row('立直棒の受取者', r.riichiStickReceiver === 'atamahane' ? '頭ハネ' : '全員', 'riichiStickReceiver') +
       row('切り上げ満貫', r.kiriageMangan ? '有効' : '無効', 'kiriageMangan') +
       (mode !== 'yonma' ? row('ツモ損', r.tsumoLoss ? '有り' : '無し', 'tsumoLoss') : '') +
+      row('チョンボの罰則', chomboRuleLabel(chomboRule(r)), 'chombo') +
       '</div>' +
       '<div style="height:24px;"></div>'
     );
@@ -4877,6 +4970,35 @@ const ui = (function () {
       riichiStickReceiver: () => selectDialog('立直棒の受取者', [['atamahane', '頭ハネで獲得'], ['all', '全員が獲得']], r.riichiStickReceiver, (v) => { r.riichiStickReceiver = v; save(); }),
       kiriageMangan: () => { r.kiriageMangan = !r.kiriageMangan; save(); },
       tsumoLoss: () => { r.tsumoLoss = !r.tsumoLoss; save(); },
+      chombo: () => {
+        r.chombo = chomboRule(r);
+        const overlay = openSheet(
+          '<div class="sheet-header"><span></span><h2>チョンボの罰則</h2><button data-close class="iconbtn">×</button></div>' +
+          '<div class="list-row tap" data-ch-method><div class="label">罰則方式</div><div class="value">' + CHOMBO_METHOD_LABEL[r.chombo.method] + '<span class="chev">›</span></div></div>' +
+          (r.chombo.method === 'fixed'
+            ? '<div class="list-row tap" data-ch-fixed><div class="label">他家へ支払う点数(1人あたり)</div><div class="value">' + fmtPts(r.chombo.fixedPoints) + '点<span class="chev">›</span></div></div>'
+            : '') +
+          (r.chombo.method === 'pt'
+            ? '<div class="list-row tap" data-ch-pt><div class="label">減算pt</div><div class="value">' + r.chombo.pt + 'pt<span class="chev">›</span></div></div>'
+            : '') +
+          '<div class="hint" style="padding:10px 14px;">満貫払い: 親のチョンボは子へ各4,000点、子のチョンボは親へ4,000点・子へ各2,000点。精算時pt減算: 持ち点は動かさず、終局時の精算で違反者からptを引いて他家に山分け。</div>'
+        );
+        overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+        overlay.querySelector('[data-ch-method]').onclick = () => {
+          closeOverlay(overlay);
+          selectDialog('罰則方式', [['mangan', CHOMBO_METHOD_LABEL.mangan], ['fixed', CHOMBO_METHOD_LABEL.fixed], ['pt', CHOMBO_METHOD_LABEL.pt]], r.chombo.method, (v) => { r.chombo.method = v; save(); });
+        };
+        const fx = overlay.querySelector('[data-ch-fixed]');
+        if (fx) fx.onclick = () => {
+          closeOverlay(overlay);
+          chipCustomDialog('他家へ支払う点数(1人あたり)', [2000, 3000, 4000].map((v) => ({ value: v, label: fmtPts(v) })), r.chombo.fixedPoints, (v) => { r.chombo.fixedPoints = v; save(); }, { unit: '点' });
+        };
+        const pt = overlay.querySelector('[data-ch-pt]');
+        if (pt) pt.onclick = () => {
+          closeOverlay(overlay);
+          chipCustomDialog('減算pt', [10, 20, 30].map((v) => ({ value: v, label: v + 'pt' })), r.chombo.pt, (v) => { r.chombo.pt = v; save(); }, { unit: 'pt' });
+        };
+      },
       extension: () => {
         const overlay = openSheet(
           '<div class="sheet-header"><span></span><h2>延長戦(西・北入)</h2><button data-close class="iconbtn">×</button></div>' +
@@ -5221,7 +5343,7 @@ const ui = (function () {
       ctx.fillStyle = '#8a8a8e';
       ctx.fillText('最終 ' + fmtPts(r.finalPoints) + '点', cardX + 140, y + 80);
       ctx.font = '400 21px sans-serif';
-      const breakdown = '素点' + fmtPt(r.rawPt) + ' ウマ' + fmtPt(r.umaPt) + (r.okaPt ? ' オカ' + fmtPt(r.okaPt) : '');
+      const breakdown = '素点' + fmtPt(r.rawPt) + ' ウマ' + fmtPt(r.umaPt) + (r.okaPt ? ' オカ' + fmtPt(r.okaPt) : '') + (r.bonusPt ? ' 補正' + fmtPt(r.bonusPt) : '');
       ctx.fillText(breakdown, cardX + 140, y + 110);
 
       ctx.textAlign = 'right';
@@ -6041,6 +6163,113 @@ const selftest = (function () {
       checkBool('TC-12-4 Undoで復帰→isGameEnd=false', domain.isGameEnd({ round: 'E', kyokuNum: 3, points: [2000, 500, 1000, 500] }, rulesBustOn) === false);
     }
 
+    // TC-13 (v2.1.1: 既知の課題 K-2〜K-9 の修正確認。仕様書16章)
+    {
+      const mkGame = (mode, ruleMods, events) => {
+        const rules = Object.assign(storage.defaultRules(mode), ruleMods || {});
+        const n = mode === 'sanma' ? 3 : 4;
+        return { mode, rules, seats: Array.from({ length: n }, (_, i) => ({ playerId: 'p' + i, wind: 'ESWN'[i] })), events: events || [] };
+      };
+      const pts = (g) => engine.deriveState(g).points;
+      // K-2: 終局時の供託はトップへ(同点は席順が早い方)
+      const a1 = domain.awardLeftoverSticks([24000, 31000, 20000, 23000], 2);
+      check('TC-13-K2a 残り供託2本→トップ+2000', a1[1], 33000);
+      const a2 = domain.awardLeftoverSticks([30000, 30000, 20000, 18000], 1);
+      check('TC-13-K2b 同点トップは席順の早い方', a2[0], 31000);
+      // K-3: チョンボで繰越供託が消えない
+      {
+        const g = mkGame('yonma', {}, [
+          { type: 'RIICHI', seat: 0 },
+          { type: 'DRAW', tenpaiSeats: [0] },
+          { type: 'RIICHI', seat: 1 },
+          { type: 'CHOMBO', seat: 2, penalty: 'mangan' },
+        ]);
+        const st = engine.deriveState(g);
+        check('TC-13-K3a チョンボ後も繰越供託1本が残る', st.sticks, 1);
+        check('TC-13-K3b 当局のリーチ棒は宣言者へ返却', st.points[1], 25000 - 1000 + 1000 + 2000 - 1000);
+        check('TC-13-K3c 持ち点+供託の合計は不変', st.points.reduce((x, y) => x + y, 0) + st.sticks * 1000, 100000);
+      }
+      // K-4: 切り上げ満貫
+      check('TC-13-K4a 切り上げ満貫 子ロン4翻30符=8000', domain.winPayments(4, 30, 'child', 'ron', { kiriageMangan: true }).total, 8000);
+      check('TC-13-K4b 切り上げ満貫 親ロン3翻60符=12000', domain.winPayments(3, 60, 'dealer', 'ron', { kiriageMangan: true }).total, 12000);
+      check('TC-13-K4c 設定無効なら4翻30符=7700', domain.winPayments(4, 30, 'child', 'ron', { kiriageMangan: false }).total, 7700);
+      {
+        const g = mkGame('yonma', { kiriageMangan: true }, [{ type: 'WIN', winners: [{ seat: 1, han: 4, fu: 30 }], method: 'ron', loserSeat: 2 }]);
+        check('TC-13-K4d 対局でも切り上げ満貫が反映', pts(g)[1], 33000);
+      }
+      // K-5: 3人麻雀のツモ損無し(不在者分を折半して上乗せ)
+      {
+        const child = domain.winPayments(3, 30, 'child', 'tsumo', { noTsumoLoss: true });
+        check('TC-13-K5a 子ツモ3翻30符 子払い1000+500', child.detail.childPays, 1500);
+        check('TC-13-K5b 子ツモ3翻30符 親払い2000+500', child.detail.dealerPays, 2500);
+        const dealer = domain.winPayments(3, 30, 'dealer', 'tsumo', { noTsumoLoss: true });
+        check('TC-13-K5c 親ツモ3翻30符 2000+1000オール', dealer.detail.childEach, 3000);
+        const gLoss = mkGame('sanma', { tsumoLoss: true }, [{ type: 'WIN', winners: [{ seat: 1, han: 3, fu: 30 }], method: 'tsumo' }]);
+        check('TC-13-K5d ツモ損有りは2人分(1000+2000)', pts(gLoss)[1], 33000);
+        const gNoLoss = mkGame('sanma', { tsumoLoss: false }, [{ type: 'WIN', winners: [{ seat: 1, han: 3, fu: 30 }], method: 'tsumo' }]);
+        check('TC-13-K5e ツモ損無しは1500+2500', pts(gNoLoss)[1], 34000);
+      }
+      // K-6: 立直棒の受取者=全員(複数和了)
+      {
+        const evs = [
+          { type: 'RIICHI', seat: 1 },
+          { type: 'RIICHI', seat: 2 },
+          { type: 'WIN', winners: [{ seat: 1, directPoints: 1000 }, { seat: 2, directPoints: 1000 }], method: 'ron', loserSeat: 0 },
+        ];
+        const pAll = pts(mkGame('yonma', { riichiStickReceiver: 'all' }, evs));
+        check('TC-13-K6a 全員: 頭ハネ者は自分の棒のみ', pAll[1], 26000);
+        check('TC-13-K6b 全員: 2人目も自分の棒を回収', pAll[2], 26000);
+        const pAtama = pts(mkGame('yonma', { riichiStickReceiver: 'atamahane' }, evs));
+        check('TC-13-K6c 頭ハネ: 頭ハネ者が2本とも獲得', pAtama[1], 27000);
+      }
+      // K-7: 延長戦
+      {
+        const r = { length: 'hanchan', bustEnd: true, extension: { enabled: true, threshold: 30000 } };
+        checkBool('TC-13-K7a 南4終了・全員規定点未満→西入(続行)', domain.isGameEnd({ round: 'W', kyokuNum: 1, points: [29000, 28000, 22000, 21000] }, r) === false);
+        checkBool('TC-13-K7b 延長中に規定点到達→終了', domain.isGameEnd({ round: 'W', kyokuNum: 2, points: [31000, 28000, 21000, 20000] }, r) === true);
+        checkBool('TC-13-K7c 北4局消化で必ず終了', domain.isGameEnd({ round: 'N', kyokuNum: 5, points: [29000, 28000, 22000, 21000] }, r) === true);
+        checkBool('TC-13-K7d 延長無効なら南4終了で終了', domain.isGameEnd({ round: 'W', kyokuNum: 1, points: [29000, 28000, 22000, 21000] }, Object.assign({}, r, { extension: { enabled: false, threshold: 30000 } })) === true);
+        const nx = domain.nextStateAfterDraw({ round: 'N', kyokuNum: 4, honba: 0 }, false);
+        checkBool('TC-13-K7e 北4局の次は北5局(折り返さない)', nx.round === 'N' && nx.kyokuNum === 5);
+      }
+      // K-8: 割れ目はツモ・流局・チョンボにも適用
+      {
+        const tsumo = pts(mkGame('yonma', { wareme: true }, [{ type: 'WAREME_SET', seat: 2 }, { type: 'WIN', winners: [{ seat: 1, han: 3, fu: 30 }], method: 'tsumo' }]));
+        check('TC-13-K8a ツモ: 割れ目の子は2倍払い', tsumo[2], 23000);
+        check('TC-13-K8b ツモ: 和了者は2000+2000+1000', tsumo[1], 30000);
+        const draw = pts(mkGame('yonma', { wareme: true }, [{ type: 'WAREME_SET', seat: 2 }, { type: 'DRAW', tenpaiSeats: [0] }]));
+        check('TC-13-K8c 流局: 割れ目のノーテン罰符は2倍', draw[2], 23000);
+        check('TC-13-K8d 流局: テンパイ者は1000+2000+1000', draw[0], 29000);
+        const ch = pts(mkGame('yonma', { wareme: true }, [{ type: 'WAREME_SET', seat: 2 }, { type: 'CHOMBO', seat: 3, penalty: 'mangan' }]));
+        check('TC-13-K8e チョンボ: 割れ目への支払は2倍', ch[3], 25000 - 4000 - 2000 - 4000);
+        const noW = pts(mkGame('yonma', { wareme: false }, [{ type: 'WAREME_SET', seat: 2 }, { type: 'DRAW', tenpaiSeats: [0] }]));
+        check('TC-13-K8f 割目設定無効なら倍にしない', noW[2], 24000);
+      }
+      // K-9: チョンボ罰則(固定点数・精算時pt減算)
+      {
+        const fx = pts(mkGame('yonma', {}, [{ type: 'CHOMBO', seat: 1, penalty: 'fixed', value: 3000 }]));
+        check('TC-13-K9a 固定点数: 違反者-9000', fx[1], 16000);
+        check('TC-13-K9b 固定点数: 他家+3000', fx[0], 28000);
+        const fp = [{ seat: 0, points: 25000 }, { seat: 1, points: 25000 }, { seat: 2, points: 25000 }, { seat: 3, points: 25000 }];
+        const rules = Object.assign(storage.defaultRules('yonma'), { uma: [0, 0, 0, 0], returnPoints: 25000, rounding: 'none' });
+        const res = domain.settleGame(fp, 4, rules, { chomboPt: [{ seat: 3, pt: 20, others: [0, 1, 2] }] });
+        const by = {};
+        res.forEach((r) => (by[r.seat] = r));
+        check('TC-13-K9c pt減算: 違反者-20', by[3].bonusPt, -20);
+        check('TC-13-K9d pt減算: 他家で山分け(6.7)', by[0].bonusPt, 6.7);
+        check('TC-13-K9e pt減算: 他家で山分け(6.6)', by[2].bonusPt, 6.6);
+        check('TC-13-K9f 合計0', res.reduce((x, r) => x + r.totalPt, 0), 0);
+        const ptGame = pts(mkGame('yonma', {}, [{ type: 'CHOMBO', seat: 1, penalty: 'pt', value: 20 }]));
+        check('TC-13-K9g pt減算は持ち点を動かさない', ptGame[1], 25000);
+      }
+      // 直接点数入力のツモ(従来は持ち点がNaNになっていた)
+      {
+        const d = pts(mkGame('yonma', {}, [{ type: 'WIN', winners: [{ seat: 1, directPoints: 3000 }], method: 'tsumo' }]));
+        check('TC-13-X1 直接点数ツモ: 支払者は均等割り', d[0], 24000);
+        check('TC-13-X2 直接点数ツモ: 和了者+3000', d[1], 28000);
+      }
+    }
+
     return results;
   }
 
@@ -6059,7 +6288,7 @@ const selftest = (function () {
       .join('');
     document.getElementById('app').innerHTML =
       '<div style="padding:16px;font-family:-apple-system,sans-serif;">' +
-      '<h1 style="font-size:20px;">自己テスト結果 (8.6〜8.7章 TC-1〜TC-12)</h1>' +
+      '<h1 style="font-size:20px;">自己テスト結果 (8.6〜8.7章・16章 TC-1〜TC-13)</h1>' +
       '<div style="font-size:12px;color:#8a8a8e;margin-bottom:8px;">雀点 v' + APP_VERSION + ' ・ 仕様書 v' + SPEC_VERSION + '</div>' +
       '<div style="font-size:16px;font-weight:800;margin:10px 0;color:' + (fail === 0 ? '#3d9440' : '#d64545') + ';">' +
       (fail === 0 ? '✅ 全' + results.length + '件パス' : '❌ ' + fail + '件失敗 / 全' + results.length + '件') +
