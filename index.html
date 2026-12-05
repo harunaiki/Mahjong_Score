@@ -382,7 +382,7 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.2.2';
+const APP_VERSION = '2.2.3';
 const SPEC_VERSION = '2.2';
 const BUILD_DATE = '2026-12-05';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2590,27 +2590,19 @@ const ui = (function () {
       });
       S.setup.seatPlayerIds = arr;
     }
-    const rows = S.setup.seatPlayerIds
-      .map((pid, i) => {
-        const nm = pid ? playerName(pid) : '未設定';
-        const isFirst = i === 0;
-        const isLast = i === S.setup.seatPlayerIds.length - 1;
-        return (
-          '<div class="pl-row" data-seat="' + i + '">' +
-          '<div class="wind-badge">' + windOf(mode, i) + '</div>' +
-          '<div class="pl-name ' + (pid ? '' : 'empty') + '" data-act="pick-player" data-seat="' + i + '">' + nm + '</div>' +
-          '<div class="pl-move">' +
-          '<button data-act="seat-up" data-seat="' + i + '" ' + (isFirst ? 'disabled style="opacity:.3;"' : '') + '>∧</button>' +
-          '<button data-act="seat-down" data-seat="' + i + '" ' + (isLast ? 'disabled style="opacity:.3;"' : '') + '>∨</button>' +
-          '</div></div>'
-        );
-      })
-      .join('');
     if (!(S.setup.bottomIdx >= 0 && S.setup.bottomIdx < n)) S.setup.bottomIdx = 0;
+    // v2.2.3: メンバー選択と席・風・表示位置を1枚のカードに集約(1席ずつのリストは廃止)
+    const anySelected = S.setup.seatPlayerIds.some((x) => x);
+    const memberNames = S.setup.seatPlayerIds.filter((x) => x).map((pid) => playerName(pid)).join('・');
     const layoutHtml =
-      '<div class="section-title">卓の配置(画面での表示位置)</div><div class="card" id="setup-layout">' +
-      seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')),
-        { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide, picked: S.setup.layPicked }) +
+      '<div class="card" style="margin-top:10px;" id="setup-layout">' +
+      (anySelected
+        ? '<div class="list-row"><div class="label">メンバー<div style="font-size:13px;color:var(--sub);font-weight:400;margin-top:2px;">' + memberNames + '</div></div>' +
+          '<button class="chip" data-act="pick-members">変更</button></div>' +
+          seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')),
+            { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide, picked: S.setup.layPicked })
+        : '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-act="pick-members">👥 参加メンバーを' + n + '人選ぶ</button>' +
+          '<div class="hint" style="padding:10px 4px 0;">選んだあと、配置図で席・起家・手前(画面の下)を決めます</div></div>') +
       '</div>';
     const allFilled = S.setup.seatPlayerIds.every((x) => x) && new Set(S.setup.seatPlayerIds).size === n;
     return (
@@ -2629,9 +2621,6 @@ const ui = (function () {
         )
         .join('') +
       '</div>' +
-      '<div style="padding:10px 14px 0;"><button class="btn ' + (S.setup.seatPlayerIds.some((x) => x) ? 'btn-ghost' : 'btn-primary') + ' btn-block" data-act="pick-members">👥 参加メンバーを' + n + '人まとめて選ぶ</button></div>' +
-      '<div class="card" style="margin-top:8px;">' + rows + '</div>' +
-      '<div class="hint" style="padding:8px 20px 0;">上から席順(東→南→西→北の順に反時計回り)。一番上が起家です</div>' +
       layoutHtml +
       sessionBannerHtml() +
       (resumeGame
@@ -4216,36 +4205,13 @@ const ui = (function () {
     const draw = () => {
       const names = st.arr.map((o) => playerName(g.seats[o].playerId));
       const orderChanged = st.arr.some((o, i) => o !== i);
-      const rows = names
-        .map((nm, i) =>
-          '<div class="pl-row"><div class="wind-badge">' + windOf(g.mode, i) + '</div><div class="pl-name">' + nm + '</div>' +
-          '<div class="pl-move"><button data-sle-up="' + i + '" ' + (i === 0 ? 'disabled style="opacity:.3;"' : '') + '>∧</button>' +
-          '<button data-sle-down="' + i + '" ' + (i === n - 1 ? 'disabled style="opacity:.3;"' : '') + '>∨</button></div></div>'
-        )
-        .join('');
       body.innerHTML =
         '<div class="card" style="margin-top:10px;">' + seatLayoutHtml(g.mode, names, st) + '</div>' +
-        '<div class="section-title">席順(上から東→南→西→北。一番上が起家)</div>' +
-        '<div class="card">' + rows + '</div>' +
         (orderChanged && g.events.length
           ? '<div class="hint" style="padding:10px 20px 0;color:var(--red);">席順・起家を変えると、これまでの局をこの席順で計算し直します(親や点数が変わることがあります)</div>'
           : '<div class="hint" style="padding:10px 20px 0;">手前・空席の位置の変更は表示だけで、点数には影響しません</div>') +
         '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-sle-apply>適用</button></div>';
       bindSeatLayout(body, st, draw);
-      body.querySelectorAll('[data-sle-up]').forEach((b) =>
-        b.addEventListener('click', () => {
-          const i = +b.dataset.sleUp;
-          if (i > 0) [st.arr[i - 1], st.arr[i]] = [st.arr[i], st.arr[i - 1]];
-          draw();
-        })
-      );
-      body.querySelectorAll('[data-sle-down]').forEach((b) =>
-        b.addEventListener('click', () => {
-          const i = +b.dataset.sleDown;
-          if (i < n - 1) [st.arr[i + 1], st.arr[i]] = [st.arr[i], st.arr[i + 1]];
-          draw();
-        })
-      );
       body.querySelector('[data-sle-apply]').onclick = () => {
         const apply = () => {
           applySeatLayout(g, st.arr, st.bottomIdx, st.emptySeatSide);
