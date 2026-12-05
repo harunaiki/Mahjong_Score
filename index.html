@@ -2019,6 +2019,13 @@ const ui = (function () {
   //       表示領域の変化(URLバーの出入り・キーボード・画面回転)のたびに再計算する。
   //       また slideUp アニメーションの transform が回転を上書きするため、アニメーションは止める。
   function applySheetRotation(overlay, deg) {
+    // v2.2.4: 中央ダイアログ(直接点数入力など)は小さいので、そのまま回すだけ
+    const dlg = overlay.querySelector('.dialog');
+    if (dlg && !overlay.querySelector('.sheet')) {
+      dlg.style.animation = 'none';
+      dlg.style.transform = 'rotate(' + deg + 'deg)';
+      return;
+    }
     const sheetEl = overlay.querySelector('.sheet');
     if (!sheetEl) return;
     sheetEl.style.animation = 'none';
@@ -3359,7 +3366,7 @@ const ui = (function () {
       bindLongPress(
         b,
         () => openPointDiffOverlay(+b.dataset.seat),
-        () => openAdjustModal(+b.dataset.seat),
+        () => openAdjustModal(+b.dataset.seat, rotationDegForSeat(S.game, +b.dataset.seat)),
         500
       )
     );
@@ -3707,7 +3714,7 @@ const ui = (function () {
   }
 
   // ---- 手動点数調整 ----
-  function openAdjustModal(seat) {
+  function openAdjustModal(seat, rotateDeg) {
     let val = 0;
     const overlay = openSheet(
       '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>' + playerName(S.game.seats[seat].playerId) + ' 点数調整</h2><span></span></div>' +
@@ -3721,7 +3728,8 @@ const ui = (function () {
       '<label class="flabel">理由メモ(任意)</label>' +
       '<div style="padding:0 14px;"><input class="txt" id="adj-memo" placeholder="例: チップ精算"></div>' +
       '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-confirm>確定</button></div>' +
-      '</div>'
+      '</div>',
+      { rotateDeg: rotateDeg || 0 }
     );
     let numStr = '';
     let sign = 1;
@@ -3779,7 +3787,7 @@ const ui = (function () {
       closeOverlay(overlay);
       openLoserPicker(seat, (loserSeat) => {
         startRonScoring(seat, loserSeat);
-      });
+      }, rotationDegForSeat(S.game, seat)); // v2.2.4: 和了者の向きに回転(従来は回転していなかった)
     };
   }
 
@@ -3795,7 +3803,7 @@ const ui = (function () {
     }, seat);
   }
 
-  function openLoserPicker(winnerSeat, onPick) {
+  function openLoserPicker(winnerSeat, onPick, rotateDeg) {
     const st = engine.deriveState(S.game);
     const active = engine.activeSeats(st, S.game).filter((s) => s !== winnerSeat);
     const chips = active
@@ -3804,7 +3812,7 @@ const ui = (function () {
     const overlay = openSheet(
       '<div class="sheet-header"><span></span><h2>放銃者を選択</h2><button data-close class="iconbtn">×</button></div>' +
       '<div class="chips">' + chips + '</div>',
-      { center: false }
+      { center: false, rotateDeg: rotateDeg || 0 }
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
     overlay.querySelectorAll('[data-s]').forEach((b) =>
@@ -3888,16 +3896,16 @@ const ui = (function () {
     );
     overlay.querySelector('[data-direct]').onclick = () => {
       closeOverlay(overlay);
-      openDirectPointsInput(seat, method, role, onCommit);
+      openDirectPointsInput(seat, method, role, onCommit, rotateSeat != null ? rotationDegForSeat(S.game, rotateSeat) : 0);
     };
   }
 
-  function openDirectPointsInput(seat, method, role, onCommit) {
+  function openDirectPointsInput(seat, method, role, onCommit, rotateDeg) {
     const overlay = openSheet(
       '<div style="font-weight:800;font-size:16px;margin-bottom:10px;">直接点数入力</div>' +
       '<input class="txt" id="direct-pts" type="number" placeholder="点数(' + (method === 'ron' ? '放銃者支払額' : '子払い額の合計') + ')">' +
       '<div class="row" style="margin-top:14px;"><button class="btn btn-ghost" data-close>キャンセル</button><button class="btn btn-primary" data-ok>確定</button></div>',
-      { center: true }
+      { center: true, rotateDeg: rotateDeg || 0 }
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
     overlay.querySelector('[data-ok]').onclick = () => {
