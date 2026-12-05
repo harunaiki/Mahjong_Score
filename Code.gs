@@ -1,6 +1,12 @@
 /**
  * 麻雀点数記録アプリ - Google Apps Script バックエンド (15章準拠)
- * Backend Version: 2.1 (対応アプリ: v2.1.0以降 / 準拠する要件定義書・設計書バージョン: 2.1)
+ * Backend Version: 2.2 (対応アプリ: v2.2.0以降 / 準拠する要件定義書・設計書バージョン: 2.2)
+ *
+ * v2.2 変更点:
+ *   - 新規シート「設定」を追加(ルール設定・プリセットの端末間共有)。upsertSettings アクションでupsert。
+ *     GET ?action=list のレスポンスに settings:[{key, value, updatedAt}] を追加。
+ *   - 「局履歴」シートの「点数移動」列を出力(アプリが送る eventDeltas を整形。_rawには保存しない)。
+ *   - action=list の updatedAt を _raw の JSON(ミリ秒)から返すように変更(分単位の丸めで更新を取りこぼす問題の修正)。
  *
  * v2.1 変更点(F-35 会機能対応):
  *   - 新規シート「会」を追加(1行=1会)。upsertSessions アクションでupsert。
@@ -68,6 +74,7 @@ const SHEET_NAMES = {
   HISTORY: '局履歴',
   PLAYERS: 'プレイヤー',
   SESSIONS: '会',
+  SETTINGS: '設定',
   RAW: '_raw',
 };
 
@@ -78,6 +85,7 @@ const HEADERS = {
   PLAYERS: ['プレイヤーID', '名前', '登録日', '更新日時', '状態'],
   SESSIONS: ['会ID', '会名', '開始日時', '終了日時', '対局数', '参加者', '場代', 'メモ', 'venue JSON', '更新日時', '削除'],
   RAW: ['対局ID', '更新日時', 'GameRecord JSON'],
+  SETTINGS: ['キー', '項目', '内容', '更新日時', '更新時刻(ms)', 'JSON'],
 };
 
 const MODE_LABEL = { yonma: '4人麻雀', sanma: '3人麻雀', yonin_sanma: '4人3麻' };
@@ -133,6 +141,7 @@ function ensureAllSheets_() {
   ensureSheet_(SHEET_NAMES.HISTORY, HEADERS.HISTORY);
   ensureSheet_(SHEET_NAMES.PLAYERS, HEADERS.PLAYERS);
   ensureSheet_(SHEET_NAMES.SESSIONS, HEADERS.SESSIONS);
+  ensureSheet_(SHEET_NAMES.SETTINGS, HEADERS.SETTINGS);
   ensureSheet_(SHEET_NAMES.RAW, HEADERS.RAW);
 }
 
@@ -181,15 +190,18 @@ function doGet(e) {
       const id = data[r][0];
       if (!id) continue;
       let deleted = false;
+      let updatedAt = null;
       try {
         const rec = JSON.parse(data[r][2]);
         deleted = !!rec.deleted;
+        updatedAt = rec.updatedAt || null; // v2.2: ミリ秒精度(「更新日時」列は分単位に丸められている)
       } catch (err) {}
-      games.push({ id, updatedAt: new Date(data[r][1]).getTime(), deleted });
+      games.push({ id, updatedAt: updatedAt || new Date(data[r][1]).getTime(), deleted });
     }
     const players = readAllPlayers_();
     const sessions = readAllSessions_().filter((s) => !s.deleted);
-    return jsonOut_({ ok: true, games, players, sessions });
+    const settings = readAllSettings_();
+    return jsonOut_({ ok: true, games, players, sessions, settings });
   }
   if (action === 'get') {
     if (!checkToken_(p.token)) return jsonOut_({ ok: false, error: 'unauthorized' });
@@ -237,6 +249,10 @@ function doPost(e) {
     }
     if (body.action === 'upsertSessions') {
       upsertSessions_(body.sessions || []);
+      return jsonOut_({ ok: true });
+    }
+    if (body.action === 'upsertSettings') {
+      upsertSettings_(body.settings || []);
       return jsonOut_({ ok: true });
     }
     return jsonOut_({ ok: false, error: 'bad_request' });
@@ -376,7 +392,10 @@ function upsertGames_(games) {
   games.forEach((game) => {
     // ---- _raw upsert ----
     const row = findRowByFirstCol_(rawSh, game.id);
-    const rawRow = [game.id, fmtDate_(game.updatedAt), JSON.stringify(game)];
+    // v2.2: eventDeltas(点数移動)は局履歴の表示用。_raw(復元用の正)には保存しない
+    const rawGame = Object.assign({}, game);
+    delete rawGame.eventDeltas;
+    const rawRow = [game.id, fmtDate_(game.updatedAt), JSON.stringify(rawGame)];
     if (row > 0) rawSh.getRange(row, 1, 1, 3).setValues([rawRow]);
     else rawSh.appendRow(rawRow);
 
@@ -449,7 +468,7 @@ function upsertGames_(games) {
     });
 
     (game.events || []).forEach((ev, idx) => {
-      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, ev), fmtDate_(ev.at)]);
+      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, idx, nameMap), fmtDate_(ev.at)]);
     });
   });
 }
@@ -494,8 +513,76 @@ function describeEvent_(game, ev, nameMap) {
   }
 }
 
-function pointsMoveDesc_(game, ev) {
-  return ''; // アプリ側で厳密な点数移動サマリを送る場合はここに反映
+// v2.2(K-1): アプリが送る eventDeltas[idx] = [{seat, delta}] を「伊藤栄:+4500, 田村:-4500」形式に整形
+function pointsMoveDesc_(game, idx, nameMap) {
+  const list = (game.eventDeltas || [])[idx];
+  if (!Array.isArray(list) || list.length === 0) return '';
+  return list
+    .filter((d) => d && d.delta)
+    .map((d) => nameBySeat_(game, d.seat, nameMap) + ':' + (d.delta > 0 ? '+' : '') + d.delta)
+    .join(', ');
+}
+
+// ---- v2.2: 設定(ルール・プリセット)の端末間共有 ----
+const SETTING_LABEL = {
+  'rules.yonma': 'ルール設定(4人麻雀)',
+  'rules.sanma': 'ルール設定(3人麻雀)',
+  'rules.yonin_sanma': 'ルール設定(4人3麻)',
+  rulePresets: 'ルールのプリセット',
+};
+
+function summarizeSetting_(key, value) {
+  if (!value) return '';
+  if (key === 'rulePresets') {
+    return Array.isArray(value) ? value.length + '件: ' + value.map((p) => p.name + '(' + (MODE_LABEL[p.mode] || p.mode) + ')').join('、') : '';
+  }
+  const r = value;
+  const lengthLabel = { tonpu: '東風戦', hanchan: '半荘戦', iichan: '一荘戦' }[r.length] || r.length;
+  const parts = [
+    lengthLabel,
+    formatComma_(r.startPoints) + '持ち' + formatComma_(r.returnPoints) + '返し',
+    'ウマ' + (r.uma || []).join('/'),
+    r.bet && r.bet.enabled ? 'レート' + r.bet.ratePerPt + '円/pt' : '賭けなし',
+  ];
+  return parts.join(' ・ ');
+}
+
+function readAllSettings_() {
+  const sh = ensureSheet_(SHEET_NAMES.SETTINGS, HEADERS.SETTINGS);
+  const data = sh.getDataRange().getValues();
+  const out = [];
+  for (let r = 1; r < data.length; r++) {
+    const key = data[r][0];
+    if (!key) continue;
+    try {
+      out.push({ key: String(key), value: JSON.parse(data[r][5]), updatedAt: Number(data[r][4]) || 0 });
+    } catch (err) {
+      /* skip malformed row */
+    }
+  }
+  return out;
+}
+
+function upsertSettings_(settings) {
+  const sh = ensureSheet_(SHEET_NAMES.SETTINGS, HEADERS.SETTINGS);
+  settings.forEach((st) => {
+    if (!st || !st.key) return;
+    const row = findRowByFirstCol_(sh, st.key);
+    if (row > 0) {
+      const existing = Number(sh.getRange(row, 5).getValue()) || 0;
+      if (existing > (st.updatedAt || 0)) return; // last-write-wins
+    }
+    const rowData = [
+      st.key,
+      SETTING_LABEL[st.key] || st.key,
+      summarizeSetting_(st.key, st.value),
+      fmtDate_(st.updatedAt || Date.now()),
+      st.updatedAt || Date.now(),
+      JSON.stringify(st.value),
+    ];
+    if (row > 0) sh.getRange(row, 1, 1, rowData.length).setValues([rowData]);
+    else sh.appendRow(rowData);
+  });
 }
 
 function upsertPlayers_(players) {

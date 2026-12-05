@@ -365,9 +365,9 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.1.1';
-const SPEC_VERSION = '2.1';
-const BUILD_DATE = '2026-07-20';
+const APP_VERSION = '2.2.0';
+const SPEC_VERSION = '2.2';
+const BUILD_DATE = '2026-12-05';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
 // どの端末で開いても入力なしで同期が有効になる(localStorageの値があればそちらが優先)。
@@ -1086,7 +1086,22 @@ const engine = (function () {
     }
   }
 
-  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts };
+  // v2.2(K-1): イベントごとの持ち点の増減 [[{seat, delta}], ...](イベントと同じ並び。増減0の席は省く)
+  function eventDeltas(game) {
+    let s = initialState(game);
+    return (game.events || []).map((ev) => {
+      const before = s.points.slice();
+      s = applyEvent(s, game, ev);
+      const out = [];
+      s.points.forEach((p, seat) => {
+        const d = p - before[seat];
+        if (d) out.push({ seat, delta: d });
+      });
+      return out;
+    });
+  }
+
+  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts, eventDeltas };
 })();
 
 // ==== storage ==== (localStorage, all values JSON strings)
@@ -1124,7 +1139,11 @@ const storage = (function () {
     app: 'mj.app',
     syncQueue: 'mj.sync.queue',
     syncConfig: 'mj.sync.config',
+    settingsMeta: 'mj.settingsMeta', // v2.2: 共有設定ごとの更新時刻 { [key]: updatedAt }
   };
+
+  // v2.2: スプレッドシートで端末間共有する設定。localStorage キーは 'mj.' + key
+  const SHARED_SETTING_KEYS = ['rules.yonma', 'rules.sanma', 'rules.yonin_sanma', 'rulePresets'];
 
   function defaultRules(mode) {
     const base = {
@@ -1163,6 +1182,42 @@ const storage = (function () {
   }
   function setRules(mode, rules) {
     set(K.rules(mode), rules);
+    touchSharedSetting('rules.' + mode);
+  }
+
+  // ---- v2.2: 共有設定(ルール・プリセット) ----
+  function getSettingsMeta() {
+    return get(K.settingsMeta, {});
+  }
+  function getSharedSetting(key) {
+    return get('mj.' + key, null);
+  }
+  // ローカルで変更した: 更新時刻を記録し、送信キューへ(同じキーの未送信分は最新に置き換え)
+  function touchSharedSetting(key, updatedAt) {
+    const meta = getSettingsMeta();
+    meta[key] = updatedAt || Date.now();
+    set(K.settingsMeta, meta);
+    queueSettings([{ key, value: getSharedSetting(key), updatedAt: meta[key] }]);
+  }
+  function queueSettings(entries) {
+    const keys = entries.map((e) => e.key);
+    const q = getSyncQueue()
+      .map((item) => {
+        if (item.kind !== 'settings') return item;
+        const rest = item.payload.filter((e) => !keys.includes(e.key));
+        return rest.length ? Object.assign({}, item, { payload: rest }) : null;
+      })
+      .filter(Boolean);
+    q.push({ id: engine.uid(), kind: 'settings', payload: entries, at: Date.now() });
+    setSyncQueue(q);
+  }
+  // 他端末の設定を取り込む(送信キューには積まない)
+  function applyRemoteSetting(key, value, updatedAt) {
+    if (!SHARED_SETTING_KEYS.includes(key)) return;
+    set('mj.' + key, value);
+    const meta = getSettingsMeta();
+    meta[key] = updatedAt;
+    set(K.settingsMeta, meta);
   }
 
   function getPlayers() {
@@ -1235,6 +1290,7 @@ const storage = (function () {
   }
   function setPresets(v) {
     set(K.rulePresets, v);
+    touchSharedSetting('rulePresets');
   }
 
   function getSyncConfig() {
@@ -1287,6 +1343,12 @@ const storage = (function () {
     getSyncQueue,
     setSyncQueue,
     queuePush,
+    SHARED_SETTING_KEYS,
+    getSettingsMeta,
+    getSharedSetting,
+    touchSharedSetting,
+    queueSettings,
+    applyRemoteSetting,
   };
 })();
 
@@ -1355,7 +1417,19 @@ const sync = (function () {
   }
 
   function upsertGames(games) {
-    return postAction('upsertGames', { games });
+    // v2.2(K-1): 局履歴シートの「点数移動」用に、イベントごとの持ち点増減を付けて送る(端末には保存しない)
+    const withDeltas = games.map((g) => {
+      if (!Array.isArray(g.events) || g.events.length === 0 || g.deleted) return g;
+      try {
+        return Object.assign({}, g, { eventDeltas: engine.eventDeltas(g) });
+      } catch (e) {
+        return g;
+      }
+    });
+    return postAction('upsertGames', { games: withDeltas });
+  }
+  function upsertSettings(settings) {
+    return postAction('upsertSettings', { settings });
   }
   function upsertPlayers(players) {
     return postAction('upsertPlayers', { players });
@@ -1365,28 +1439,47 @@ const sync = (function () {
   }
 
   // 送信キューを順に処理。オフライン/失敗時はキューに残す。
-  async function flushQueue() {
+  // v2.2: 同時に複数回呼ばれても二重送信しないよう、実行中は同じ Promise を返す
+  let flushing = null;
+  function flushQueue() {
+    if (!flushing) flushing = flushQueueInner().finally(() => { flushing = null; });
+    return flushing;
+  }
+  async function flushQueueInner() {
     if (!isConfigured()) return { ok: false, error: 'not_configured' };
     if (!navigator.onLine) return { ok: false, error: 'offline' };
     let q = storage.getSyncQueue();
-    if (q.length === 0) return { ok: true, sent: 0 };
     let sent = 0;
+    let lastError = null;
     while (q.length > 0) {
       const item = q[0];
       let res;
       if (item.kind === 'games') res = await upsertGames(item.payload);
       else if (item.kind === 'players') res = await upsertPlayers(item.payload);
       else if (item.kind === 'sessions') res = await upsertSessions(item.payload);
-      else res = { ok: true };
-      if (!res || !res.ok) break; // stop, keep remaining in queue
+      else if (item.kind === 'settings') {
+        res = await upsertSettings(item.payload);
+        // v2.2: GASが旧バージョン(upsertSettings未対応)なら、設定の送信だけ諦めて後続の送信を止めない
+        if (res && !res.ok && res.error === 'bad_request') res = { ok: true, skipped: true };
+      } else res = { ok: true };
+      if (!res || !res.ok) {
+        lastError = (res && res.error) || 'unknown';
+        break; // stop, keep remaining in queue
+      }
       q.shift();
       sent++;
       storage.setSyncQueue(q);
+      q = storage.getSyncQueue(); // 送信中に積まれた項目も拾う
     }
+    if (lastError) return { ok: false, error: lastError, sent, remaining: q.length };
+    markSynced(); // v2.2: 送るものが無くても、送信が全部成功した時点で最終同期を更新する
+    return { ok: true, sent, remaining: 0 };
+  }
+
+  function markSynced() {
     const c = cfg();
     c.lastSyncAt = Date.now();
     storage.setSyncConfig(c);
-    return { ok: true, sent, remaining: q.length };
   }
 
   function queueGameSave(gameOrGames) {
@@ -1401,9 +1494,44 @@ const sync = (function () {
     if (sessions.length) storage.queuePush('sessions', sessions);
   }
 
+  // v2.2: 全対局を送信キューに積み直す(局履歴の点数移動などをシートに作り直す)
+  function queueAllGames() {
+    const games = storage.getGames();
+    for (let i = 0; i < games.length; i += 20) queueGameSave(games.slice(i, i + 20));
+    return games.length;
+  }
+
+  // v2.2: 共有設定のマージ。新しい方を採用し、ローカルの方が新しい(またはシートに無い)設定は送信する
+  function mergeSettings(remoteList) {
+    if (!Array.isArray(remoteList)) return 0; // GASが旧バージョン
+    let merged = 0;
+    const remoteByKey = {};
+    remoteList.forEach((rs) => {
+      remoteByKey[rs.key] = rs;
+      const localAt = storage.getSettingsMeta()[rs.key] || 0;
+      if ((rs.updatedAt || 0) > localAt && rs.value != null) {
+        storage.applyRemoteSetting(rs.key, rs.value, rs.updatedAt);
+        merged++;
+      }
+    });
+    const meta = storage.getSettingsMeta();
+    const toPush = [];
+    storage.SHARED_SETTING_KEYS.forEach((key) => {
+      const value = storage.getSharedSetting(key);
+      if (value == null) return;
+      const r = remoteByKey[key];
+      if (!r || (meta[key] || 0) > (r.updatedAt || 0)) {
+        toPush.push({ key, value, updatedAt: meta[key] || Date.now() });
+      }
+    });
+    if (toPush.length) storage.queueSettings(toPush);
+    return merged;
+  }
+
   // 起動時/戦績タブ表示時の取得マージ(last-write-wins)
   async function pullAndMerge() {
     if (!isConfigured()) return { ok: false, error: 'not_configured' };
+    if (!navigator.onLine) return { ok: false, error: 'offline' };
     const listRes = await list();
     if (!listRes.ok) return listRes;
     const local = storage.getGames();
@@ -1461,10 +1589,22 @@ const sync = (function () {
       });
       if (mergedSessions > 0) storage.setSessions(localSessions);
     }
-    return { ok: true, merged: mergedGames, mergedPlayers, mergedSessions };
+    // v2.2: ルール設定・プリセット
+    const mergedSettings = mergeSettings(listRes.settings);
+    markSynced(); // v2.2: 取得に成功したら最終同期を更新
+    return { ok: true, merged: mergedGames, mergedPlayers, mergedSessions, mergedSettings };
   }
 
-  return { cfg, isConfigured, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, pullAndMerge };
+  // v2.2: 送信→取得→(取得で積まれた設定の)送信 をまとめて行う
+  async function syncNow() {
+    const pushed = await flushQueue();
+    const pulled = await pullAndMerge();
+    const pushed2 = await flushQueue();
+    const ok = !!(pushed.ok && pulled.ok && pushed2.ok);
+    return { ok, error: !pushed.ok ? pushed.error : !pulled.ok ? pulled.error : pushed2.error, pulled };
+  }
+
+  return { cfg, isConfigured, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, upsertSettings, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, queueAllGames, pullAndMerge, syncNow };
 })();
 
 // ==== stats ==== プレイヤー詳細統計(F-33・6.13.2 唯一の正)。派生データのみ、DOM非依存の純粋関数群。
@@ -1830,22 +1970,65 @@ const ui = (function () {
   }
 
   // v2.1(6.3.6 MUST): ルートコンテナ1つを回転。180°は寸法そのまま、±90°は寸法入替+画面中央固定
+  // v2.2: Android(Edge/Chrome)では 100vh/100vw が「URLバー等を除いた実際の表示領域」より大きく、
+  //       回転したシートが画面からはみ出していた。visualViewport の実測 px で寸法を決め、
+  //       表示領域の変化(URLバーの出入り・キーボード・画面回転)のたびに再計算する。
+  //       また slideUp アニメーションの transform が回転を上書きするため、アニメーションは止める。
   function applySheetRotation(overlay, deg) {
     const sheetEl = overlay.querySelector('.sheet');
     if (!sheetEl) return;
+    sheetEl.style.animation = 'none';
+    overlay.style.overflow = 'hidden';
     if (deg === 180) {
+      // 下から出るシートは、上の席の人の手前(画面上端)に出す
+      overlay.style.alignItems = 'flex-start';
       sheetEl.style.transform = 'rotate(180deg)';
-    } else if (deg === 90 || deg === -90) {
-      sheetEl.style.position = 'fixed';
-      sheetEl.style.left = '50%';
-      sheetEl.style.top = '50%';
-      sheetEl.style.bottom = 'auto';
-      sheetEl.style.right = 'auto';
-      sheetEl.style.width = '100vh';
-      sheetEl.style.height = '100vw';
-      sheetEl.style.maxHeight = '100vw';
-      sheetEl.style.overflowY = 'auto';
-      sheetEl.style.transform = 'translate(-50%, -50%) rotate(' + deg + 'deg)';
+      return;
+    }
+    if (deg !== 90 && deg !== -90) return;
+    const isFull = sheetEl.classList.contains('full');
+    const layout = () => {
+      const vv = window.visualViewport;
+      const w = Math.floor(vv ? vv.width : window.innerWidth);
+      const h = Math.floor(vv ? vv.height : window.innerHeight);
+      const ox = vv ? vv.offsetLeft : 0;
+      const oy = vv ? vv.offsetTop : 0;
+      Object.assign(sheetEl.style, {
+        position: 'fixed',
+        left: (ox + w / 2) + 'px',
+        top: (oy + h / 2) + 'px',
+        right: 'auto',
+        bottom: 'auto',
+        margin: '0',
+        width: h + 'px', // 回転後に画面の縦方向になる辺
+        height: isFull ? w + 'px' : 'auto',
+        maxHeight: (isFull ? w : Math.floor(w * 0.92)) + 'px',
+        paddingTop: '0',
+        borderRadius: isFull ? '0' : '18px',
+        boxSizing: 'border-box',
+        overflowY: 'auto',
+        transform: 'translate(-50%, -50%) rotate(' + deg + 'deg)',
+      });
+    };
+    layout();
+    const onResize = () => {
+      if (!overlay.isConnected) {
+        detach();
+        return;
+      }
+      layout();
+    };
+    const detach = () => {
+      window.removeEventListener('resize', onResize);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', onResize);
+        window.visualViewport.removeEventListener('scroll', onResize);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', onResize);
+      window.visualViewport.addEventListener('scroll', onResize);
     }
   }
 
@@ -4444,6 +4627,7 @@ const ui = (function () {
         S.players = storage.getPlayers();
         if (currentRoute().startsWith('#/records')) render();
       }
+      if (res && res.ok) sync.flushQueue(); // 取得で積まれた設定を送る
     });
     const view = S.recordsView;
     const right = view === 'list'
@@ -4866,6 +5050,7 @@ const ui = (function () {
     const r = storage.getRules(mode);
     function save() {
       storage.setRules(mode, r);
+      scheduleSettingsFlush();
       render();
     }
     const acts = {
@@ -5026,8 +5211,16 @@ const ui = (function () {
       const presets = storage.getPresets();
       presets.push({ id: engine.uid(), name, mode, rules: JSON.parse(JSON.stringify(r)) });
       storage.setPresets(presets);
+      scheduleSettingsFlush();
       toast('プリセットを保存しました');
     };
+  }
+
+  // v2.2: ルール・プリセットの変更は少し待ってまとめて送信(連続変更で何度も送らない)
+  let settingsFlushTimer = null;
+  function scheduleSettingsFlush() {
+    clearTimeout(settingsFlushTimer);
+    settingsFlushTimer = setTimeout(() => sync.flushQueue(), 1500);
   }
 
   function openPresetList(mode) {
@@ -5045,6 +5238,7 @@ const ui = (function () {
       row.addEventListener('click', () => {
         const p = presets.find((x) => x.id === row.dataset.pid);
         storage.setRules(mode, JSON.parse(JSON.stringify(p.rules)));
+        scheduleSettingsFlush();
         closeOverlay(overlay);
         render();
         toast('プリセット「' + p.name + '」を読み込みました');
@@ -5073,7 +5267,8 @@ const ui = (function () {
       '<div class="list-row"><div class="label">合言葉</div></div>' +
       '<div style="padding:0 14px 10px;"><input class="txt" id="gas-token" placeholder="' + (APP_CONFIG.token || 'TOKEN') + '" value="' + (cfg.token || '') + '"></div>' +
       '<div class="list-row tap" data-act="save-sync"><div class="label">設定を保存 / 接続テスト</div><span class="chev">›</span></div>' +
-      '<div class="list-row tap" data-act="sync-now"><div class="label">今すぐ全送信 / 取得</div><span class="chev">›</span></div>' +
+      '<div class="list-row tap" data-act="sync-now"><div class="label">今すぐ同期(未送信分の送信 / 取得)</div><span class="chev">›</span></div>' +
+      '<div class="list-row tap" data-act="resend-all"><div class="label">全対局を再送信(シートを作り直す)</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="setup-link"><div class="label">他端末用の設定リンクを表示</div><span class="chev">›</span></div>' +
       '<div class="list-row"><div class="label">未送信キュー</div><div class="value">' + q.length + '件</div></div>' +
       '<div class="list-row"><div class="label">最終同期</div><div class="value">' + (cfg.lastSyncAt ? fmtDateTime(cfg.lastSyncAt) : '未同期') + '</div></div>' +
@@ -5089,6 +5284,11 @@ const ui = (function () {
       '<div class="hint" style="text-align:center;padding:10px 20px 0;">雀点 v' + APP_VERSION + '</div>' +
       '<div style="height:20px;"></div>'
     );
+  }
+
+  function syncErrorLabel(err) {
+    const map = { not_configured: 'GAS URLが未設定です', offline: 'オフラインです', unauthorized: '合言葉が違います', locked: 'サーバーが混み合っています', bad_request: 'GASが古い可能性があります(再デプロイしてください)' };
+    return map[err] || err || '不明なエラー';
   }
 
   function bindMiscScreen() {
@@ -5118,10 +5318,20 @@ const ui = (function () {
     };
     q('[data-act="sync-now"]').onclick = async () => {
       toast('同期中...');
-      await sync.flushQueue();
-      const res = await sync.pullAndMerge();
-      if (res && res.ok) S.players = storage.getPlayers();
-      toast('同期が完了しました');
+      const res = await sync.syncNow();
+      S.players = storage.getPlayers();
+      toast(res.ok ? '同期が完了しました' : '同期に失敗しました: ' + syncErrorLabel(res.error));
+      render();
+    };
+    q('[data-act="resend-all"]').onclick = async () => {
+      if (!sync.isConfigured()) {
+        toast('先にGAS URLを保存してください');
+        return;
+      }
+      const n = sync.queueAllGames();
+      toast(n + '件の対局を再送信中...');
+      const res = await sync.flushQueue();
+      toast(res.ok ? '再送信が完了しました' : '再送信に失敗しました: ' + syncErrorLabel(res.error));
       render();
     };
     q('[data-act="setup-link"]').onclick = () => {
@@ -5692,13 +5902,13 @@ const ui = (function () {
     render();
     consumeImportLink();
     if (sync.isConfigured()) {
-      sync.pullAndMerge().then((res) => {
-        if (res && res.ok && (res.merged || res.mergedPlayers)) {
-          S.players = storage.getPlayers();
-          if (currentRoute() === '#/' || currentRoute().startsWith('#/records')) render();
-        }
+      // v2.2: 送信→取得→送信。完了後、最終同期や取り込んだ設定を表示に反映
+      sync.syncNow().then((res) => {
+        if (res && res.pulled && res.pulled.ok) S.players = storage.getPlayers();
+        const r = currentRoute();
+        if (r === '#/misc' || r === '#/settings' ||
+            (res && res.pulled && (res.pulled.merged || res.pulled.mergedPlayers) && (r === '#/' || r.startsWith('#/records')))) render();
       });
-      sync.flushQueue();
     }
     window.addEventListener('online', () => sync.flushQueue());
   }
@@ -6267,6 +6477,40 @@ const selftest = (function () {
         const d = pts(mkGame('yonma', {}, [{ type: 'WIN', winners: [{ seat: 1, directPoints: 3000 }], method: 'tsumo' }]));
         check('TC-13-X1 直接点数ツモ: 支払者は均等割り', d[0], 24000);
         check('TC-13-X2 直接点数ツモ: 和了者+3000', d[1], 28000);
+      }
+
+      // TC-14 (v2.2)
+      // K-1: イベントごとの持ち点増減
+      {
+        const g = mkGame('yonma', {}, [
+          { type: 'RIICHI', seat: 0 },
+          { type: 'WIN', winners: [{ seat: 1, han: 3, fu: 30 }], method: 'ron', loserSeat: 2 },
+          { type: 'DRAW', tenpaiSeats: [0] },
+        ]);
+        const ds = engine.eventDeltas(g);
+        check('TC-14-K1a イベント数と同じ件数', ds.length, 3);
+        check('TC-14-K1b リーチ: 宣言者-1000', ds[0].find((d) => d.seat === 0).delta, -1000);
+        check('TC-14-K1c ロン: 和了者+3900+供託1000', ds[1].find((d) => d.seat === 1).delta, 4900);
+        check('TC-14-K1d ロン: 放銃者-3900', ds[1].find((d) => d.seat === 2).delta, -3900);
+        checkBool('TC-14-K1e 増減0の席は含まない', ds[1].every((d) => d.delta !== 0) && !ds[1].some((d) => d.seat === 0));
+        check('TC-14-K1f 流局 一人聴牌+3000', ds[2].find((d) => d.seat === 0).delta, 3000);
+        checkBool('TC-14-K1g 対局データ自体は変更しない', !('eventDeltas' in g));
+      }
+      // 設定共有: 同じキーの未送信分は最新1件にまとめる(端末のデータは退避→復元)
+      {
+        const backup = localStorage.getItem('mj.sync.queue');
+        try {
+          storage.setSyncQueue([]);
+          storage.queueSettings([{ key: 'rules.yonma', value: { a: 1 }, updatedAt: 1 }, { key: 'rulePresets', value: [], updatedAt: 1 }]);
+          storage.queueSettings([{ key: 'rules.yonma', value: { a: 2 }, updatedAt: 2 }]);
+          const q = storage.getSyncQueue().filter((i) => i.kind === 'settings');
+          const all = [].concat.apply([], q.map((i) => i.payload));
+          check('TC-14-S1 キー毎に1件', all.length, 2);
+          check('TC-14-S2 新しい値が残る', all.find((e) => e.key === 'rules.yonma').value.a, 2);
+        } finally {
+          if (backup == null) localStorage.removeItem('mj.sync.queue');
+          else localStorage.setItem('mj.sync.queue', backup);
+        }
       }
     }
 
