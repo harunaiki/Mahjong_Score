@@ -105,6 +105,7 @@ input,select{font-family:inherit;}
 .tm-seat[data-lay-cell]{cursor:pointer;}
 .tm-seat.picked{background:var(--accent);color:#fff;}
 .tm-seat.picked .tm-wind{color:#fff;}
+.tm-pick{margin:8px 14px 0;padding:8px 0 4px;border-radius:10px;background:#eef3fc;}
 .ms-row{display:flex;align-items:center;gap:12px;padding:12px 14px;border-bottom:1px solid var(--line);cursor:pointer;}
 .ms-row .ms-no{width:26px;height:26px;border-radius:50%;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#fff;}
 .ms-row.on .ms-no{background:var(--accent);border-color:var(--accent);}
@@ -382,7 +383,7 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.2.3';
+const APP_VERSION = '2.2.4';
 const SPEC_VERSION = '2.2';
 const BUILD_DATE = '2026-12-05';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2591,20 +2592,21 @@ const ui = (function () {
       S.setup.seatPlayerIds = arr;
     }
     if (!(S.setup.bottomIdx >= 0 && S.setup.bottomIdx < n)) S.setup.bottomIdx = 0;
+    const allFilled = S.setup.seatPlayerIds.every((x) => x) && new Set(S.setup.seatPlayerIds).size === n;
     // v2.2.3: メンバー選択と席・風・表示位置を1枚のカードに集約(1席ずつのリストは廃止)
     const anySelected = S.setup.seatPlayerIds.some((x) => x);
     const memberNames = S.setup.seatPlayerIds.filter((x) => x).map((pid) => playerName(pid)).join('・');
     const layoutHtml =
       '<div class="card" style="margin-top:10px;" id="setup-layout">' +
-      (anySelected
-        ? '<div class="list-row"><div class="label">メンバー<div style="font-size:13px;color:var(--sub);font-weight:400;margin-top:2px;">' + memberNames + '</div></div>' +
-          '<button class="chip" data-act="pick-members">変更</button></div>' +
-          seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')),
+      // v2.2.4: メンバー未選択でも同じカード(配置図は「未設定」)。メンバー行のボタンで選ぶ/変更
+      '<div class="list-row"><div class="label">参加メンバー<div style="font-size:13px;color:var(--sub);font-weight:400;margin-top:2px;">' +
+      (anySelected ? memberNames : n + '人を選んでください') + '</div></div>' +
+      '<button class="' + (anySelected ? 'chip' : 'btn btn-primary') + '" data-act="pick-members"' + (anySelected ? '' : ' style="width:auto;padding:8px 16px;"') + '>' + (anySelected ? '変更' : '👥 選ぶ') + '</button></div>' +
+      (allFilled
+        ? seatLayoutHtml(mode, S.setup.seatPlayerIds.map((pid) => playerName(pid)),
             { arr: S.setup.seatPlayerIds, bottomIdx: S.setup.bottomIdx, emptySeatSide: S.setup.emptySeatSide, picked: S.setup.layPicked })
-        : '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-act="pick-members">👥 参加メンバーを' + n + '人選ぶ</button>' +
-          '<div class="hint" style="padding:10px 4px 0;">選んだあと、配置図で席・起家・手前(画面の下)を決めます</div></div>') +
+        : seatLayoutPreviewHtml(mode, S.setup.seatPlayerIds.map((pid) => (pid ? playerName(pid) : '未設定')), S.setup.bottomIdx, S.setup.emptySeatSide)) +
       '</div>';
-    const allFilled = S.setup.seatPlayerIds.every((x) => x) && new Set(S.setup.seatPlayerIds).size === n;
     return (
       topbar(
         '参加者',
@@ -3150,13 +3152,50 @@ const ui = (function () {
     const emptyLabel = { top: '上', left: '左', right: '右' }[st.emptySeatSide || 'top'];
     return (
       '<div class="tmap">' + cell('top') + cell('left') + '<div class="tm-table">卓</div>' + cell('right') + cell('bottom') + '</div>' +
-      '<div class="tm-label" style="text-align:center;padding-top:2px;">' + (st.picked != null ? '入れ替える相手をタップ' : '名前を2人タップすると席を入れ替えます') + '</div>' +
+      (st.picked != null && names[st.picked] != null
+        ? '<div class="tm-pick"><div class="tm-label" style="padding-top:0;"><b style="color:var(--text);">' + names[st.picked] + '</b> の風を選ぶ(その風の人と席が入れ替わります)</div>' +
+          '<div class="chips" style="padding-top:6px;">' +
+          names.map((_, w) => '<button class="chip' + (w === st.picked ? ' selected' : '') + '" data-lay-wind="' + w + '">' + windOf(mode, w) + '</button>').join('') +
+          '<button class="chip" data-lay-cancel>やめる</button></div>' +
+          '<div class="tm-label" style="padding-top:0;">または、配置図で入れ替える相手をタップ</div></div>'
+        : '<div class="tm-label" style="text-align:center;padding-top:2px;">名前をタップ → 風を選ぶ / もう1人タップで席を入れ替え</div>') +
       '<div class="tm-label">手前(画面の下)に座る人</div>' + chipRow('data-lay-bottom', st.bottomIdx) +
       '<div class="tm-label">起家(東1局の親)</div>' + chipRow('data-lay-dealer', 0) +
       (mode === 'sanma' ? '<div class="chips" style="padding-top:6px;"><button class="chip" data-lay-empty>🪑 空席 ' + emptyLabel + '</button></div>' : '')
     );
   }
+  // メンバーが揃う前の配置図(操作なし)
+  function seatLayoutPreviewHtml(mode, names, bottomIdx, emptySeatSide) {
+    const pos = panelPositions({ mode, emptySeatSide, bottomSeat: bottomIdx || 0 });
+    const cells = {};
+    names.forEach((nm, i) => {
+      cells[pos[i]] = '<div class="tm-seat' + (nm === '未設定' ? ' empty' : '') + '"><span class="tm-wind">' + windOf(mode, i) + '</span>' + nm + '</div>';
+    });
+    const cell = (side) => '<div class="tm-' + side + '" style="max-width:100%;">' + (cells[side] || '<div class="tm-seat empty">空席</div>') + '</div>';
+    return '<div class="tmap" style="opacity:.6;">' + cell('top') + cell('left') + '<div class="tm-table">卓</div>' + cell('right') + cell('bottom') + '</div>' +
+      '<div class="tm-label" style="text-align:center;padding-bottom:12px;">メンバーを選ぶと、ここで風・席・手前を決められます</div>';
+  }
+
   function bindSeatLayout(root, st, rerender) {
+    // v2.2.4: 選んだ人の風を指定 = その風の人と席番号を入れ替え。手前の表示はその人に付いていく
+    root.querySelectorAll('[data-lay-wind]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const i = st.picked;
+        const w = +b.dataset.layWind;
+        st.picked = null;
+        if (i != null && i !== w) {
+          [st.arr[i], st.arr[w]] = [st.arr[w], st.arr[i]];
+          if (st.bottomIdx === i) st.bottomIdx = w;
+          else if (st.bottomIdx === w) st.bottomIdx = i;
+        }
+        rerender();
+      })
+    );
+    const cancel = root.querySelector('[data-lay-cancel]');
+    if (cancel) cancel.onclick = () => {
+      st.picked = null;
+      rerender();
+    };
     // 配置図で2人をタップ → 席を入れ替え
     root.querySelectorAll('[data-lay-cell]').forEach((c) =>
       c.addEventListener('click', () => {
