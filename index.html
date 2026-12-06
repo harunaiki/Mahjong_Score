@@ -1241,6 +1241,7 @@ const storage = (function () {
       riichiStickReceiver: 'atamahane',
       tsumoLoss: true,
       kiriageMangan: false,
+      openRiichiYakuman: false, // v2.3.2: オープンリーチ者へのリーチしていない人の放銃を役満扱い(ローカルルール)
       chombo: { method: 'mangan', fixedPoints: 3000, pt: 20 }, // K-9: チョンボの罰則(満貫払い/固定点数/精算時pt減算)
     };
     if (mode === 'yonma') {
@@ -1987,6 +1988,7 @@ const yaku = (function () {
     { id: 'rinshan', name: '嶺上開花', closed: 1, open: 1, r: ['嶺上開花', '嶺上', 'リンシャン', 'りんしゃん'] },
     { id: 'chankan', name: '槍槓', closed: 1, open: 1, r: ['槍槓', 'チャンカン', 'ちゃんかん'] },
     { id: 'dbl_riichi', name: 'ダブルリーチ', closed: 2, open: 0, r: ['ダブルリーチ', 'ダブリー', 'だぶりー'] },
+    { id: 'open_riichi', name: 'オープンリーチ', closed: 2, open: 0, r: ['オープンリーチ', 'オープン立直', 'オープン', 'おーぷんりーち'] }, // v2.3.2 ローカル役
     { id: 'chiitoi', name: '七対子', closed: 2, open: 0, r: ['七対子', 'チートイツ', 'チートイ', 'ちーといつ', 'ちーとい', '七対'] },
     { id: 'sanshoku', name: '三色同順', closed: 2, open: 1, r: ['三色同順', '三色', 'サンショク', 'さんしょく'] },
     { id: 'ittsu', name: '一気通貫', closed: 2, open: 1, r: ['一気通貫', '一通', 'イッツー', 'いっつー', 'イッキツウカン'] },
@@ -1997,6 +1999,7 @@ const yaku = (function () {
     { id: 'sankantsu', name: '三槓子', closed: 2, open: 2, r: ['三槓子', 'サンカンツ', 'さんかんつ'] },
     { id: 'shousangen', name: '小三元', closed: 2, open: 2, r: ['小三元', 'ショウサンゲン', 'しょうさんげん'] },
     { id: 'honroutou', name: '混老頭', closed: 2, open: 2, r: ['混老頭', 'ホンロートー', 'ほんろーとー', 'ホンロウトウ'] },
+    { id: 'dbl_open_riichi', name: 'ダブルオープンリーチ', closed: 3, open: 0, r: ['ダブルオープンリーチ', 'ダブルオープン', 'ダブオープン'] }, // v2.3.2 ローカル役
     { id: 'ryanpeiko', name: '二盃口', closed: 3, open: 0, r: ['二盃口', 'リャンペーコー', 'りゃんぺーこー', 'リャンペイコウ'] },
     { id: 'honitsu', name: '混一色', closed: 3, open: 2, r: ['混一色', 'ホンイツ', 'ほんいつ', 'ホンイーソー'] },
     { id: 'junchan', name: '純全帯幺九', closed: 3, open: 2, r: ['純全帯幺九', '純全帯么九', '純チャン', 'ジュンチャン', 'じゅんちゃん'] },
@@ -2074,7 +2077,6 @@ const yaku = (function () {
     shousangen: ['chinitsu'],
     honitsu: ['chinitsu'],
     chinitsu: YAKUHAI,
-    riichi: ['dbl_riichi'],
     haitei: ['houtei', 'rinshan'],
     rinshan: ['chankan', 'ippatsu'],
     // 役満どうし
@@ -2095,7 +2097,16 @@ const yaku = (function () {
   }));
   const TSUMO_ONLY = ['tsumo', 'haitei', 'rinshan', 'tenhou', 'chiihou'];
   const RON_ONLY = ['houtei', 'chankan'];
-  const KEEP_WITH_YAKUMAN = ['riichi', 'dbl_riichi', 'tsumo'];
+  // リーチ系(どれか1つ。選ぶと他のリーチ系と入れ替わる)
+  const RIICHI_FAMILY = ['riichi', 'dbl_riichi', 'open_riichi', 'dbl_open_riichi'];
+  const OPEN_RIICHI = ['open_riichi', 'dbl_open_riichi'];
+  const KEEP_WITH_YAKUMAN = RIICHI_FAMILY.concat(['tsumo']);
+  function hasRiichi(sel) {
+    return (sel || []).some((x) => RIICHI_FAMILY.includes(x));
+  }
+  function hasOpenRiichi(sel) {
+    return (sel || []).some((x) => OPEN_RIICHI.includes(x));
+  }
   function conflicts(a, b) {
     return !!(CONFLICT[a] && CONFLICT[a][b]);
   }
@@ -2105,7 +2116,7 @@ const yaku = (function () {
     if (!y || sel.includes(id)) return '';
     if (method === 'ron' && TSUMO_ONLY.includes(id)) return name(id) + 'はツモ和了のときだけです';
     if (method === 'tsumo' && RON_ONLY.includes(id)) return name(id) + 'はロン和了のときだけです';
-    if (id === 'ippatsu' && !sel.includes('riichi') && !sel.includes('dbl_riichi')) return '一発はリーチ(ダブルリーチ)のときだけです';
+    if (id === 'ippatsu' && !hasRiichi(sel)) return '一発はリーチしているときだけです';
     const hasYm = sel.some((x) => BY_ID[x] && BY_ID[x].ym);
     if (!y.ym && hasYm && !KEEP_WITH_YAKUMAN.includes(id)) return '役満のときは他の役は数えません';
     const c = sel.find((x) => conflicts(id, x));
@@ -2121,13 +2132,15 @@ const yaku = (function () {
     else {
       r.push(id);
       if (BY_ID[id] && BY_ID[id].ym) r = r.filter((x) => (BY_ID[x] && BY_ID[x].ym) || KEEP_WITH_YAKUMAN.includes(x));
+      if (RIICHI_FAMILY.includes(id)) r = r.filter((x) => x === id || !RIICHI_FAMILY.includes(x)); // リーチ系は入れ替え
     }
-    if (r.includes('ippatsu') && !r.includes('riichi') && !r.includes('dbl_riichi')) r = r.filter((x) => x !== 'ippatsu');
+    if (r.includes('ippatsu') && !hasRiichi(r)) r = r.filter((x) => x !== 'ippatsu');
     return r;
   }
   // v2.3.1: 選んだ役から点数の選択肢を絞る
   //   fu: 選べる符(null=制限なし) / minHan: これ未満の翻は不可 / ym: 役満の数 / note: 説明
   //   平和ツモ=20符・平和ロン=30符・七対子=25符。それ以外の役があるときは20符・25符は不可
+  const SITUATIONAL = ['riichi', 'dbl_riichi', 'open_riichi', 'dbl_open_riichi', 'tsumo', 'ippatsu', 'haitei', 'houtei', 'chankan'];
   function scoreConstraint(ids, method, isOpen, dora) {
     const list = (ids || []).filter((id) => BY_ID[id]);
     const ym = list.filter((id) => BY_ID[id].ym).length;
@@ -2138,8 +2151,8 @@ const yaku = (function () {
     else if (list.includes('pinfu') && !isOpen) {
       if (method === 'tsumo') { res.fu = [20]; res.note = '平和ツモは20符固定'; }
       else { res.fu = [30]; res.note = '平和ロンは30符固定'; }
-    } else if (list.some((id) => !['riichi', 'dbl_riichi', 'tsumo'].includes(id))) {
-      // 自動で付くリーチ・ツモだけのときは役を記録していない可能性があるので制限しない
+    } else if (list.some((id) => !SITUATIONAL.includes(id))) {
+      // リーチ・ツモ・一発など手の形に関係しない役だけのときは、平和・七対子を記録していない可能性があるので制限しない
       res.fu = [30, 40, 50, 60, 70, 80, 90, 100, 110];
       res.note = '20符は平和ツモ、25符は七対子のときだけ';
     }
@@ -2208,7 +2221,7 @@ const yaku = (function () {
     return { yaku: ids, dora, unknown: rest };
   }
 
-  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, scoreConstraint, conflicts, blockReason, toggle, summary, normalize, parseSpeech };
+  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, scoreConstraint, conflicts, blockReason, toggle, hasRiichi, hasOpenRiichi, summary, normalize, parseSpeech };
 })();
 
 // ==== voice ==== 音声読み上げ(F-36。6.16。Web Speech API。非対応環境は無音でスキップ)
@@ -3967,8 +3980,9 @@ const ui = (function () {
         let ykLine = '';
         if (ykSum) {
           const t = yaku.totalHan(w.yaku, w.open, w.dora);
-          const mismatch = w.directPoints == null && (w.yaku || []).length && yaku.tierOf(t) !== yaku.tierOf(w.han);
-          ykLine = '<div class="l3">役: ' + ykSum + '(' + t + '翻)</div>' +
+          const orYm = isOpenRiichiDealIn(game, preState, w.yaku, ev.method, ev.loserSeat);
+          const mismatch = w.directPoints == null && (w.yaku || []).length && yaku.tierOf(orYm ? Math.max(13, t) : t) !== yaku.tierOf(w.han);
+          ykLine = '<div class="l3">役: ' + ykSum + '(' + (orYm ? 'オープンリーチへの放銃で役満' : t + '翻') + ')</div>' +
             (mismatch ? '<div class="l3" style="color:var(--red);">※役の合計(' + t + '翻)と入力した翻数(' + w.han + '翻)が違います</div>' : '');
         }
         blocks.push(
@@ -4174,7 +4188,7 @@ const ui = (function () {
     st.yaku.forEach((id) => { if (!shown.includes(id)) shown.push(id); });
     const total = yaku.totalHan(st.yaku, st.open, st.dora);
     const chip = (id) => yakuChipHtml(id, st, ctx, 'data-yk');
-    const doraKeys = ['dora', 'aka'].concat(ctx.riichi || st.dora.ura || st.yaku.includes('riichi') || st.yaku.includes('dbl_riichi') ? ['ura'] : []).concat(ctx.mode === 'sanma' || st.dora.nuki ? ['nuki'] : []);
+    const doraKeys = ['dora', 'aka'].concat(ctx.riichi || st.dora.ura || yaku.hasRiichi(st.yaku) ? ['ura'] : []).concat(ctx.mode === 'sanma' || st.dora.nuki ? ['nuki'] : []);
     return (
       '<div class="yk-top">' +
       '<button class="chip' + (st.open ? ' selected' : '') + '" data-yk-open' + (ctx.riichi ? ' disabled style="opacity:.4;"' : '') + '>鳴きあり</button>' +
@@ -4444,6 +4458,12 @@ const ui = (function () {
     );
   }
 
+  // v2.3.2: ルール「オープンリーチへの放銃=役満」が有効で、オープンリーチ(ダブル含む)の和了者に
+  // リーチしていない人が放銃した場合 true(preState は和了直前の状態)
+  function isOpenRiichiDealIn(game, preState, yakuIds, method, loserSeat) {
+    return !!(game.rules && game.rules.openRiichiYakuman && method === 'ron' && loserSeat != null &&
+      preState && !preState.riichi[loserSeat] && yaku.hasOpenRiichi(yakuIds));
+  }
   function openWinScoreSheet(seat, method, loserSeat, onCommit, rotateSeat) {
     const preSt = engine.deriveState(S.game);
     const isDealer = preSt.dealerIdx === seat;
@@ -4514,10 +4534,13 @@ const ui = (function () {
     // v2.3.1: 役から決まらない符・翻はグレーアウトして選べなくする(平和ツモ20符・平和ロン30符・七対子25符など)
     const suggest = () => {
       const c = yaku.scoreConstraint(ykSt.yaku, method, ykSt.open, ykSt.dora);
-      const total = c.minHan;
+      // v2.3.2: オープンリーチ者へのリーチしていない人の放銃は役満(ルール設定)
+      const orForced = isOpenRiichiDealIn(S.game, preSt, ykSt.yaku, method, loserSeat);
+      if (orForced && !c.ym) c.ym = 1;
+      const total = orForced ? Math.max(13, c.minHan) : c.minHan;
       overlay.querySelectorAll('.suggest').forEach((e) => e.classList.remove('suggest'));
       const note = overlay.querySelector('#yk-note');
-      const noteText = c.ym ? '役満' + (c.ym > 1 ? '×' + c.ym : '') + 'のため役満以外は選べません'
+      const noteText = orForced && total === 13 ? 'オープンリーチへの放銃(リーチしていない人)は役満です' : c.ym ? '役満' + (c.ym > 1 ? '×' + c.ym : '') + 'のため役満以外は選べません'
         : c.fu && c.fu.length === 1 && total <= 4 ? c.note
         : total > 4 ? total + '翻(' + ({ 5: '満貫', 6: '跳満', 8: '倍満', 11: '三倍満' }[yaku.tierOf(total)] || '') + ')未満は選べません'
         : c.note;
@@ -6031,6 +6054,7 @@ const ui = (function () {
       row('親の和了流し', r.dealerWinRotates ? '有効' : '不要', 'dealerWinRotates') +
       row('立直棒の受取者', r.riichiStickReceiver === 'atamahane' ? '頭ハネ' : '全員', 'riichiStickReceiver') +
       row('切り上げ満貫', r.kiriageMangan ? '有効' : '無効', 'kiriageMangan') +
+      row('オープンリーチへの放銃', r.openRiichiYakuman ? '役満' : '通常', 'openRiichiYakuman') +
       (mode !== 'yonma' ? row('ツモ損', r.tsumoLoss ? '有り' : '無し', 'tsumoLoss') : '') +
       row('チョンボの罰則', chomboRuleLabel(chomboRule(r)), 'chombo') +
       '</div>' +
@@ -6255,6 +6279,7 @@ const ui = (function () {
       dealerWinRotates: () => { r.dealerWinRotates = !r.dealerWinRotates; save(); },
       riichiStickReceiver: () => selectDialog('立直棒の受取者', [['atamahane', '頭ハネで獲得'], ['all', '全員が獲得']], r.riichiStickReceiver, (v) => { r.riichiStickReceiver = v; save(); }),
       kiriageMangan: () => { r.kiriageMangan = !r.kiriageMangan; save(); },
+      openRiichiYakuman: () => selectDialog('オープンリーチへの放銃', [['off', '通常の点数'], ['on', '役満(リーチしていない人が放銃したとき)']], r.openRiichiYakuman ? 'on' : 'off', (v) => { r.openRiichiYakuman = v === 'on'; save(); }),
       tsumoLoss: () => { r.tsumoLoss = !r.tsumoLoss; save(); },
       chombo: () => {
         r.chombo = chomboRule(r);
@@ -7673,6 +7698,11 @@ const selftest = (function () {
         checkBool('TC-16-21 役満を選ぶと通常役を外す', yaku.toggle(['riichi', 'tanyao', 'toitoi'], 'suuankou').join(',') === 'riichi,suuankou' && !!br('tanyao', ['kokushi'], 'ron') && !!br('daisangen', ['kokushi'], 'ron') && !br('tsuuiisou', ['daisangen'], 'ron'));
         checkBool('TC-16-22 小三元と三元牌', !br('hatsu', ['shousangen', 'haku'], 'ron') && !!br('chun', ['shousangen', 'haku', 'hatsu'], 'ron') && !!br('shousangen', ['haku', 'hatsu', 'chun'], 'ron'));
         checkBool('TC-16-23 選択中の役は外せる', !br('pinfu', ['pinfu', 'haku'], 'ron'));
+        // v2.3.2: オープンリーチ
+        checkBool('TC-16-25 オープンリーチ 2翻/ダブル 3翻(門前限定)', yaku.totalHan(['open_riichi'], false, {}) === 2 && yaku.totalHan(['dbl_open_riichi'], false, {}) === 3 && yaku.isMenzenOnly('open_riichi'));
+        checkBool('TC-16-26 リーチ系は入れ替え', yaku.toggle(['riichi', 'tsumo'], 'open_riichi').join(',') === 'tsumo,open_riichi' && !br('open_riichi', ['riichi'], 'ron') && yaku.toggle(['open_riichi'], 'dbl_open_riichi').join(',') === 'dbl_open_riichi');
+        checkBool('TC-16-27 オープンリーチでも一発可・符制限なし', !br('ippatsu', ['open_riichi'], 'ron') && sc(['open_riichi', 'tsumo', 'ippatsu'], 'tsumo', false, {}).fu === null && yaku.hasOpenRiichi(['dbl_open_riichi']) && yaku.hasRiichi(['open_riichi']));
+        checkBool('TC-16-28 音声 オープンリーチ', yaku.parseSpeech('オープンリーチ ツモ').yaku.join(',') === 'open_riichi,tsumo' && yaku.parseSpeech('ダブルオープン').yaku.join(',') === 'dbl_open_riichi');
         checkBool('TC-16-24 組み合わせ表の役IDが辞書に存在', yaku.LIST.every((y) => yaku.LIST.every((z) => !yaku.conflicts(y.id, z.id) || yaku.conflicts(z.id, y.id))) && ['pinfu','tanyao','chiitoi','iipeiko','ryanpeiko','toitoi','sanshoku','ittsu','chanta','junchan','honroutou','sanshoku_doukou','shousangen','honitsu','chinitsu','riichi','haitei','rinshan','kokushi','chuuren','daisangen','shousuushii','daisuushii','tsuuiisou','chinroutou','tenhou','chiihou','dbl_riichi','houtei','chankan','ippatsu','suuankou','ryuuiisou','suukantsu','sankantsu','sanankou'].every((id) => yaku.BY_ID[id]));
         checkBool('TC-16-16 役満', sc(['kokushi'], 'ron', false, {}).ym === 1 && sc([], 'ron', false, {}).minHan === 0);
         // 集計
