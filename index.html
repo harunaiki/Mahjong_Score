@@ -112,6 +112,7 @@ input,select{font-family:inherit;}
 .ms-row .ms-name{flex:1;font-size:15px;}
 .tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
+.chip.ng{opacity:.3;}
 
 .empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;
   padding:60px 30px;color:var(--sub);text-align:center;gap:10px;}
@@ -414,7 +415,7 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 const SPEC_VERSION = '2.3';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2054,6 +2055,76 @@ const yaku = (function () {
     if (han <= 12) return 11;
     return Math.floor(han / 13) * 13;
   }
+  // v2.3.2: 同時に成立しない役の組み合わせ(対称。書いた側から相手側へも自動で登録する)
+  const YAKUHAI = ['haku', 'hatsu', 'chun', 'bakaze', 'jikaze'];
+  const DRAGONS = ['haku', 'hatsu', 'chun'];
+  const CONFLICT_SRC = {
+    pinfu: YAKUHAI.concat(['chiitoi', 'toitoi', 'sanankou', 'sanshoku_doukou', 'sankantsu', 'shousangen', 'honroutou', 'rinshan']),
+    tanyao: YAKUHAI.concat(['chanta', 'junchan', 'honroutou', 'shousangen', 'ittsu', 'honitsu']),
+    chiitoi: YAKUHAI.concat(['iipeiko', 'ryanpeiko', 'sanshoku', 'ittsu', 'chanta', 'junchan', 'toitoi', 'sanankou', 'sanshoku_doukou', 'sankantsu', 'shousangen', 'rinshan', 'chankan']),
+    iipeiko: ['ryanpeiko', 'toitoi', 'sanankou', 'sanshoku_doukou', 'sankantsu', 'honroutou'],
+    ryanpeiko: YAKUHAI.concat(['toitoi', 'sanankou', 'sanshoku_doukou', 'sankantsu', 'shousangen', 'honroutou', 'ittsu', 'sanshoku', 'rinshan']),
+    toitoi: ['sanshoku', 'ittsu', 'chanta', 'junchan'],
+    sanshoku: ['ittsu', 'honitsu', 'chinitsu', 'sanshoku_doukou', 'sanankou', 'sankantsu', 'shousangen', 'honroutou'],
+    ittsu: ['honroutou', 'sanankou', 'sankantsu', 'sanshoku_doukou', 'shousangen', 'chanta', 'junchan'],
+    chanta: ['junchan', 'honroutou', 'chinitsu'],
+    junchan: YAKUHAI.concat(['shousangen', 'honitsu', 'honroutou']),
+    honroutou: ['chinitsu'],
+    sanshoku_doukou: ['honitsu', 'chinitsu'],
+    shousangen: ['chinitsu'],
+    honitsu: ['chinitsu'],
+    chinitsu: YAKUHAI,
+    riichi: ['dbl_riichi'],
+    haitei: ['houtei', 'rinshan'],
+    rinshan: ['chankan', 'ippatsu'],
+    // 役満どうし
+    kokushi: ['suuankou', 'daisangen', 'shousuushii', 'daisuushii', 'tsuuiisou', 'chinroutou', 'ryuuiisou', 'chuuren', 'suukantsu'],
+    chuuren: ['suuankou', 'daisangen', 'shousuushii', 'daisuushii', 'tsuuiisou', 'chinroutou', 'ryuuiisou', 'suukantsu'],
+    daisangen: ['shousuushii', 'daisuushii', 'chinroutou', 'ryuuiisou'],
+    shousuushii: ['daisuushii', 'chinroutou', 'ryuuiisou'],
+    daisuushii: ['chinroutou', 'ryuuiisou'],
+    tsuuiisou: ['chinroutou', 'ryuuiisou'],
+    chinroutou: ['ryuuiisou'],
+    tenhou: ['chiihou', 'suukantsu'],
+    chiihou: ['suukantsu'],
+  };
+  const CONFLICT = {};
+  Object.keys(CONFLICT_SRC).forEach((a) => CONFLICT_SRC[a].forEach((b) => {
+    (CONFLICT[a] = CONFLICT[a] || {})[b] = true;
+    (CONFLICT[b] = CONFLICT[b] || {})[a] = true;
+  }));
+  const TSUMO_ONLY = ['tsumo', 'haitei', 'rinshan', 'tenhou', 'chiihou'];
+  const RON_ONLY = ['houtei', 'chankan'];
+  const KEEP_WITH_YAKUMAN = ['riichi', 'dbl_riichi', 'tsumo'];
+  function conflicts(a, b) {
+    return !!(CONFLICT[a] && CONFLICT[a][b]);
+  }
+  // 役 id を今の選択 sel に加えられない理由(加えられるなら '')。選択中の役は常に外せるので ''
+  function blockReason(id, sel, method) {
+    const y = BY_ID[id];
+    if (!y || sel.includes(id)) return '';
+    if (method === 'ron' && TSUMO_ONLY.includes(id)) return name(id) + 'はツモ和了のときだけです';
+    if (method === 'tsumo' && RON_ONLY.includes(id)) return name(id) + 'はロン和了のときだけです';
+    if (id === 'ippatsu' && !sel.includes('riichi') && !sel.includes('dbl_riichi')) return '一発はリーチ(ダブルリーチ)のときだけです';
+    const hasYm = sel.some((x) => BY_ID[x] && BY_ID[x].ym);
+    if (!y.ym && hasYm && !KEEP_WITH_YAKUMAN.includes(id)) return '役満のときは他の役は数えません';
+    const c = sel.find((x) => conflicts(id, x));
+    if (c) return name(c) + 'と' + name(id) + 'は同時に成立しません';
+    if (DRAGONS.includes(id) && sel.includes('shousangen') && DRAGONS.filter((d) => sel.includes(d)).length >= 2) return '小三元の三元牌の刻子は2つです(3つなら大三元)';
+    if (id === 'shousangen' && DRAGONS.every((d) => sel.includes(d))) return '白・發・中の3つがそろうと大三元です';
+    return '';
+  }
+  // 役を1つ付け外しした後の選択(役満を選んだら通常役を外す/リーチを外したら一発も外す)
+  function toggle(sel, id) {
+    let r = sel.slice();
+    if (r.includes(id)) r = r.filter((x) => x !== id);
+    else {
+      r.push(id);
+      if (BY_ID[id] && BY_ID[id].ym) r = r.filter((x) => (BY_ID[x] && BY_ID[x].ym) || KEEP_WITH_YAKUMAN.includes(x));
+    }
+    if (r.includes('ippatsu') && !r.includes('riichi') && !r.includes('dbl_riichi')) r = r.filter((x) => x !== 'ippatsu');
+    return r;
+  }
   // v2.3.1: 選んだ役から点数の選択肢を絞る
   //   fu: 選べる符(null=制限なし) / minHan: これ未満の翻は不可 / ym: 役満の数 / note: 説明
   //   平和ツモ=20符・平和ロン=30符・七対子=25符。それ以外の役があるときは20符・25符は不可
@@ -2137,7 +2208,7 @@ const yaku = (function () {
     return { yaku: ids, dora, unknown: rest };
   }
 
-  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, scoreConstraint, summary, normalize, parseSpeech };
+  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, scoreConstraint, conflicts, blockReason, toggle, summary, normalize, parseSpeech };
 })();
 
 // ==== voice ==== 音声読み上げ(F-36。6.16。Web Speech API。非対応環境は無音でスキップ)
@@ -4102,10 +4173,7 @@ const ui = (function () {
     const shown = order.slice(0, 12);
     st.yaku.forEach((id) => { if (!shown.includes(id)) shown.push(id); });
     const total = yaku.totalHan(st.yaku, st.open, st.dora);
-    const chip = (id) => {
-      const off = st.open && yaku.isMenzenOnly(id);
-      return '<button class="chip yk' + (st.yaku.includes(id) ? ' selected' : '') + '" data-yk="' + id + '"' + (off ? ' disabled style="opacity:.3;"' : '') + '>' + yaku.name(id) + '</button>';
-    };
+    const chip = (id) => yakuChipHtml(id, st, ctx, 'data-yk');
     const doraKeys = ['dora', 'aka'].concat(ctx.riichi || st.dora.ura || st.yaku.includes('riichi') || st.yaku.includes('dbl_riichi') ? ['ura'] : []).concat(ctx.mode === 'sanma' || st.dora.nuki ? ['nuki'] : []);
     return (
       '<div class="yk-top">' +
@@ -4128,13 +4196,15 @@ const ui = (function () {
     );
   }
   function toggleYaku(st, id) {
-    if (st.yaku.includes(id)) st.yaku = st.yaku.filter((x) => x !== id);
-    else {
-      st.yaku.push(id);
-      // 同時に成立しない組み合わせを外す
-      const excl = { riichi: ['dbl_riichi'], dbl_riichi: ['riichi'], pinfu: ['chiitoi'], chiitoi: ['pinfu', 'iipeiko', 'ryanpeiko'], iipeiko: ['ryanpeiko', 'chiitoi'], ryanpeiko: ['iipeiko', 'chiitoi'], chanta: ['junchan', 'honroutou'], junchan: ['chanta'], honitsu: ['chinitsu'], chinitsu: ['honitsu'], haitei: ['houtei'], houtei: ['haitei'] };
-      (excl[id] || []).forEach((x) => { st.yaku = st.yaku.filter((y) => y !== x); });
-    }
+    // v2.3.2: 同時に成立しない役はチップをグレーアウトして選べなくする(yaku.blockReason)
+    st.yaku = yaku.toggle(st.yaku, id);
+  }
+  // 役チップの共通HTML(鳴きありで門前限定=選べない/同時に成立しない=グレー。グレーを押すと理由を表示)
+  function yakuChipHtml(id, st, ctx, attr, label) {
+    const menzenOff = st.open && yaku.isMenzenOnly(id);
+    const why = menzenOff ? '' : yaku.blockReason(id, st.yaku, ctx.method);
+    return '<button class="chip' + (attr === 'data-yk' ? ' yk' : '') + (st.yaku.includes(id) ? ' selected' : '') + (why ? ' ng' : '') + '" ' + attr + '="' + id + '"' +
+      (menzenOff ? ' disabled style="opacity:.3;"' : '') + (why ? ' data-why="' + why + '"' : '') + '>' + (label || yaku.name(id)) + '</button>';
   }
   function bindYakuPicker(box, st, ctx, onChange, rotateDeg) {
     const redraw = () => {
@@ -4145,6 +4215,7 @@ const ui = (function () {
     box.querySelectorAll('[data-yk]').forEach((b) =>
       b.addEventListener('click', () => {
         if (b.disabled) return;
+        if (b.dataset.why) { toast(b.dataset.why); return; }
         toggleYaku(st, b.dataset.yk);
         redraw();
       })
@@ -4188,14 +4259,12 @@ const ui = (function () {
       body.innerHTML = groups
         .map(([label, f]) =>
           '<div class="section-title">' + label + '</div><div class="chips">' +
-          yaku.LIST.filter(f).map((y) => {
-            const off = st.open && yaku.isMenzenOnly(y.id);
-            return '<button class="chip' + (st.yaku.includes(y.id) ? ' selected' : '') + '" data-ykm="' + y.id + '"' + (off ? ' disabled style="opacity:.3;"' : '') + '>' + y.name + (y.ym || y.open === y.closed ? '' : y.open ? '<small>(鳴き' + y.open + ')</small>' : '<small>(門前)</small>') + '</button>';
-          }).join('') + '</div>'
+          yaku.LIST.filter(f).map((y) => yakuChipHtml(y.id, st, ctx, 'data-ykm', y.name + (y.ym || y.open === y.closed ? '' : y.open ? '<small>(鳴き' + y.open + ')</small>' : '<small>(門前)</small>'))).join('') + '</div>'
         )
         .join('');
       body.querySelectorAll('[data-ykm]').forEach((b) => b.addEventListener('click', () => {
         if (b.disabled) return;
+        if (b.dataset.why) { toast(b.dataset.why); return; }
         toggleYaku(st, b.dataset.ykm);
         draw();
       }));
@@ -4235,12 +4304,14 @@ const ui = (function () {
         onDone();
         return;
       }
+      const skipped = [];
       best.p.yaku.forEach((id) => {
-        if (st.open && yaku.isMenzenOnly(id)) return;
-        if (!st.yaku.includes(id)) toggleYaku(st, id);
+        if (st.yaku.includes(id)) return;
+        if ((st.open && yaku.isMenzenOnly(id)) || yaku.blockReason(id, st.yaku, ctx.method)) { skipped.push(yaku.name(id)); return; }
+        toggleYaku(st, id);
       });
       Object.keys(best.p.dora).forEach((k) => { st.dora[k] = best.p.dora[k]; });
-      toast('「' + best.t + '」→ ' + (yaku.summary({ yaku: best.p.yaku, dora: best.p.dora }) || '—'));
+      toast('「' + best.t + '」→ ' + (yaku.summary({ yaku: best.p.yaku.filter((id) => !skipped.includes(yaku.name(id))), dora: best.p.dora }) || '—') + (skipped.length ? '(' + skipped.join('・') + 'は組み合わせ不可のため除外)' : ''));
       onDone();
     };
     rec.onerror = (e) => {
@@ -7593,6 +7664,16 @@ const selftest = (function () {
         checkBool('TC-16-14 役なし(ドラのみ)は符制限なし', sc([], 'ron', false, { dora: 2 }).fu === null && sc([], 'ron', false, { dora: 2 }).minHan === 2);
         checkBool('TC-16-14b リーチ・ツモのみは符制限なし', sc(['riichi', 'tsumo'], 'tsumo', false, {}).fu === null);
         checkBool('TC-16-15 翻の下限', sc(['riichi', 'pinfu', 'tsumo'], 'tsumo', false, { dora: 1 }).minHan === 4);
+        // v2.3.2: 同時に成立しない役
+        const br = yaku.blockReason;
+        checkBool('TC-16-17 平和と白は不可(双方向)', !!br('haku', ['pinfu'], 'ron') && !!br('pinfu', ['haku'], 'ron') && yaku.conflicts('haku', 'pinfu'));
+        checkBool('TC-16-18 成立する組み合わせは可', !br('tanyao', ['riichi', 'pinfu', 'iipeiko'], 'ron') && !br('chiitoi', ['riichi', 'tanyao'], 'tsumo') && !br('bakaze', ['jikaze', 'haku'], 'ron') && !br('chanta', ['pinfu', 'sanshoku'], 'ron'));
+        checkBool('TC-16-19 ツモ/ロン限定', !!br('tsumo', [], 'ron') && !!br('haitei', [], 'ron') && !!br('houtei', [], 'tsumo') && !br('houtei', [], 'ron'));
+        checkBool('TC-16-20 一発はリーチが必要', !!br('ippatsu', [], 'ron') && !br('ippatsu', ['riichi'], 'ron') && yaku.toggle(['riichi', 'ippatsu'], 'riichi').length === 0);
+        checkBool('TC-16-21 役満を選ぶと通常役を外す', yaku.toggle(['riichi', 'tanyao', 'toitoi'], 'suuankou').join(',') === 'riichi,suuankou' && !!br('tanyao', ['kokushi'], 'ron') && !!br('daisangen', ['kokushi'], 'ron') && !br('tsuuiisou', ['daisangen'], 'ron'));
+        checkBool('TC-16-22 小三元と三元牌', !br('hatsu', ['shousangen', 'haku'], 'ron') && !!br('chun', ['shousangen', 'haku', 'hatsu'], 'ron') && !!br('shousangen', ['haku', 'hatsu', 'chun'], 'ron'));
+        checkBool('TC-16-23 選択中の役は外せる', !br('pinfu', ['pinfu', 'haku'], 'ron'));
+        checkBool('TC-16-24 組み合わせ表の役IDが辞書に存在', yaku.LIST.every((y) => yaku.LIST.every((z) => !yaku.conflicts(y.id, z.id) || yaku.conflicts(z.id, y.id))) && ['pinfu','tanyao','chiitoi','iipeiko','ryanpeiko','toitoi','sanshoku','ittsu','chanta','junchan','honroutou','sanshoku_doukou','shousangen','honitsu','chinitsu','riichi','haitei','rinshan','kokushi','chuuren','daisangen','shousuushii','daisuushii','tsuuiisou','chinroutou','tenhou','chiihou','dbl_riichi','houtei','chankan','ippatsu','suuankou','ryuuiisou','suukantsu','sankantsu','sanankou'].every((id) => yaku.BY_ID[id]));
         checkBool('TC-16-16 役満', sc(['kokushi'], 'ron', false, {}).ym === 1 && sc([], 'ron', false, {}).minHan === 0);
         // 集計
         const mk = (pids, evs, pts) => {
