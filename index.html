@@ -161,6 +161,9 @@ img.ph-missing{background:#eef0f4;opacity:.5;}
 .sheet{background:var(--bg);width:100%;max-height:92dvh;border-radius:18px 18px 0 0;overflow:hidden;
   display:flex;flex-direction:column;animation:slideUp .2s ease;}
 .sheet.full{max-height:100dvh;height:100dvh;border-radius:0;padding-top:var(--safe-top);}
+/* v2.6.1: 中身ごとスクロールするシート(共有シート等。iPhone の Edge などで画面が低くても下まで届く) */
+.sheet.scroll{display:block;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding-bottom:calc(env(safe-area-inset-bottom,0px) + 24px);}
+.sheet.scroll .sheet-header{position:sticky;top:calc(-1 * var(--safe-top, 0px));z-index:2;background:var(--bg);}
 @keyframes slideUp{from{transform:translateY(100%)}to{transform:translateY(0)}}
 .sheet-header{display:flex;align-items:center;justify-content:space-between;padding:14px;
   border-bottom:1px solid var(--line);background:var(--card);flex-shrink:0;}
@@ -479,7 +482,7 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.6.0';
+const APP_VERSION = '2.6.1';
 const SPEC_VERSION = '2.6';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2731,7 +2734,7 @@ const ui = (function () {
     opts = opts || {};
     const overlay = document.createElement('div');
     overlay.className = 'overlay' + (opts.center ? ' center' : '');
-    overlay.innerHTML = '<div class="' + (opts.center ? 'dialog' : 'sheet' + (opts.full ? ' full' : '')) + '">' + innerHTML + '</div>';
+    overlay.innerHTML = '<div class="' + (opts.center ? 'dialog' : 'sheet' + (opts.full ? ' full' : '') + (opts.scroll ? ' scroll' : '')) + '">' + innerHTML + '</div>';
     if (!opts.center) {
       overlay.addEventListener('click', (e) => {
         if (e.target === overlay) closeOverlay(overlay);
@@ -7860,7 +7863,7 @@ const ui = (function () {
       '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>画像で共有</h2><span></span></div>' +
       '<div style="padding:0 14px;"><img class="share-preview-img" data-rp-img src="' + canvas.toDataURL('image/png') + '"></div>' +
       '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-rp-share>' + (navigator.canShare ? '共有(LINE など)' : '画像を保存') + '</button></div>',
-      { full: true }
+      { full: true, scroll: true }
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
     overlay.querySelector('[data-rp-share]').onclick = () =>
@@ -7875,7 +7878,7 @@ const ui = (function () {
       '<a class="btn btn-primary btn-block" data-rp-line style="text-align:center;background:#06c755;" href="#" target="_blank" rel="noopener">LINEで送る</a>' +
       (navigator.share ? '<button class="btn btn-ghost btn-block" data-rp-sharetext>ほかのアプリで共有</button>' : '') +
       '<button class="btn btn-ghost btn-block" data-rp-copy>コピー</button></div>',
-      { full: true }
+      { full: true, scroll: true }
     );
     const cur = () => overlay.querySelector('[data-rp-text]').value;
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
@@ -7897,7 +7900,7 @@ const ui = (function () {
     const st = Object.assign({ period: 'all', from: '', to: '', mode: 'all', session: 'all', playerId: null, minGames: 1 }, ctx || {});
     st.sections = Object.assign({}, ctx && ctx.sections ? ctx.sections : defaultReportSections(st));
     st.showYen = !!storage.get(SHARE_YEN_KEY, false);
-    const overlay = openSheet('<div data-rp-body></div>', { full: true });
+    const overlay = openSheet('<div data-rp-body></div>', { full: true, scroll: true });
     const body = overlay.querySelector('[data-rp-body]');
     const draw = () => {
       const sessions = storage.getSessions().filter((x) => !x.deleted).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
@@ -8006,7 +8009,7 @@ const ui = (function () {
     }
     const st = { hideYen: storage.get(VIEW_HIDE_YEN_KEY, true) !== false, sessionId: sessionId || null, token: null, busy: false, error: null, linkHideYen: null };
     const sessions = storage.getSessions().filter((x) => !x.deleted).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
-    const overlay = openSheet('<div data-vl-body></div>', { full: true });
+    const overlay = openSheet('<div data-vl-body></div>', { full: true, scroll: true });
     const body = overlay.querySelector('[data-vl-body]');
     const call = async (action, extra) => {
       st.busy = true;
