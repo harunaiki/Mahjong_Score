@@ -1,6 +1,14 @@
 /**
  * 麻雀点数記録アプリ - Google Apps Script バックエンド (15章準拠)
- * Backend Version: 2.3 (対応アプリ: v2.3.0以降 / 準拠する要件定義書・設計書バージョン: 2.3)
+ * Backend Version: 2.5 (対応アプリ: v2.5.0以降 / 準拠する要件定義書・設計書バージョン: 2.5)
+ *
+ * v2.5 変更点(F-39 和了の写真):
+ *   - 写真を Google Drive のフォルダ「麻雀点数アプリ_写真」(スプレッドシートと同じフォルダに自動作成)に保存する。
+ *     新規シート「写真」(1行=1枚)に 写真ID・対局ID・和了者・内容・ファイルID・URL を記録。
+ *   - doPost に uploadPhoto / getPhoto / deletePhoto アクションを追加。
+ *   - 「局履歴」シートに「写真」列(既存シートは右端に自動追記)。写真付きの和了は Drive の写真へのリンク。
+ *   - ★ Drive へのアクセス許可が新たに必要。コードを貼り替えたら、関数プルダウンで authorizePhotos を選んで
+ *     ▷実行し、表示される承認画面で許可してから、いつもどおり「デプロイを管理」→新バージョンでデプロイする。
  *
  * v2.3 変更点:
  *   - 「局履歴」シートに「役」列を追加(既存シートは右端に自動追記)。アプリが送る eventYaku(表示用の文字列)を書き込む。_rawには保存しない。
@@ -79,13 +87,15 @@ const SHEET_NAMES = {
   PLAYERS: 'プレイヤー',
   SESSIONS: '会',
   SETTINGS: '設定',
+  PHOTOS: '写真',
   RAW: '_raw',
 };
 
 const HEADERS = {
   LIST: ['対局ID', '通しNo', '日時', 'モード', '所要分', '1位', '1位pt', '2位', '2位pt', '3位', '3位pt', '4位', '4位pt', 'フォルダー', '会', 'メモ', '場代', '更新日時', '削除'],
   DETAIL: ['対局ID', '日時', 'モード', 'プレイヤー', '順位', '最終持ち点', '素点', 'ウマ', 'オカ', '補正', '合計pt', '収支円', '焼き鳥', '場代負担', '最終支払円'],
-  HISTORY: ['対局ID', '連番', '局', '本場', '種別', '内容', '点数移動', '時刻', '役'],
+  HISTORY: ['対局ID', '連番', '局', '本場', '種別', '内容', '点数移動', '時刻', '役', '写真'],
+  PHOTOS: ['写真ID', '対局ID', '対局日時', '和了者', '内容', 'ファイルID', 'URL', '登録日時'],
   PLAYERS: ['プレイヤーID', '名前', '登録日', '更新日時', '状態'],
   SESSIONS: ['会ID', '会名', '開始日時', '終了日時', '対局数', '参加者', '場代', 'メモ', 'venue JSON', '更新日時', '削除'],
   RAW: ['対局ID', '更新日時', 'GameRecord JSON'],
@@ -144,6 +154,7 @@ function ensureAllSheets_() {
   ensureSheet_(SHEET_NAMES.DETAIL, HEADERS.DETAIL);
   ensureSheet_(SHEET_NAMES.HISTORY, HEADERS.HISTORY);
   ensureSheet_(SHEET_NAMES.PLAYERS, HEADERS.PLAYERS);
+  ensureSheet_(SHEET_NAMES.PHOTOS, HEADERS.PHOTOS);
   ensureSheet_(SHEET_NAMES.SESSIONS, HEADERS.SESSIONS);
   ensureSheet_(SHEET_NAMES.SETTINGS, HEADERS.SETTINGS);
   ensureSheet_(SHEET_NAMES.RAW, HEADERS.RAW);
@@ -236,6 +247,9 @@ function doPost(e) {
   }
   if (!checkToken_(body.token)) return jsonOut_({ ok: false, error: 'unauthorized' });
 
+  // v2.5: 写真の取得は読むだけなのでロック不要
+  if (body.action === 'getPhoto') return jsonOut_(getPhoto_(body.photoId));
+
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(20000);
@@ -259,6 +273,8 @@ function doPost(e) {
       upsertSettings_(body.settings || []);
       return jsonOut_({ ok: true });
     }
+    if (body.action === 'uploadPhoto') return jsonOut_(uploadPhoto_(body));
+    if (body.action === 'deletePhoto') return jsonOut_(deletePhoto_(body.photoId));
     return jsonOut_({ ok: false, error: 'bad_request' });
   } finally {
     lock.releaseLock();
@@ -393,6 +409,8 @@ function upsertGames_(games) {
   const listHeaderRow = listSh.getRange(1, 1, 1, listSh.getLastColumn()).getValues()[0];
   const detailHeaderRow = detailSh.getRange(1, 1, 1, detailSh.getLastColumn()).getValues()[0];
 
+  const photoUrls = loadPhotoUrlMap_(); // v2.5: 写真ID→URL
+
   games.forEach((game) => {
     // ---- _raw upsert ----
     const row = findRowByFirstCol_(rawSh, game.id);
@@ -474,7 +492,7 @@ function upsertGames_(games) {
 
     (game.events || []).forEach((ev, idx) => {
       // v2.3: 「役」列(アプリが送る eventYaku。旧シートは右端に自動追記された列)
-      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, idx, nameMap), fmtDate_(ev.at), (game.eventYaku || [])[idx] || '']);
+      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, idx, nameMap), fmtDate_(ev.at), (game.eventYaku || [])[idx] || '', photoCell_(ev, photoUrls)]);
     });
   });
 }
@@ -606,6 +624,100 @@ function upsertPlayers_(players) {
       sh.appendRow(rowData);
     }
   });
+}
+
+// ==== v2.5(F-39): 和了の写真 ====
+// 写真フォルダ(スクリプトプロパティ PHOTO_FOLDER_ID。無ければスプレッドシートと同じフォルダに作成)
+function getPhotoFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('PHOTO_FOLDER_ID');
+  if (id) {
+    try {
+      const f = DriveApp.getFolderById(id);
+      if (!f.isTrashed()) return f;
+    } catch (err) {}
+  }
+  let parent = null;
+  try {
+    const parents = DriveApp.getFileById(getSs_().getId()).getParents();
+    if (parents.hasNext()) parent = parents.next();
+  } catch (err) {}
+  const folder = (parent || DriveApp.getRootFolder()).createFolder('麻雀点数アプリ_写真');
+  props.setProperty('PHOTO_FOLDER_ID', folder.getId());
+  return folder;
+}
+
+// ★ Code.gs を v2.5 に更新したら、エディタでこの関数を1回実行して Drive へのアクセスを許可する
+function authorizePhotos() {
+  const folder = getPhotoFolder_();
+  Logger.log('写真フォルダ: ' + folder.getUrl());
+}
+
+function findPhotoRow_(sh, photoId) {
+  if (!photoId) return 0;
+  const r = findRowByFirstCol_(sh, photoId);
+  return r > 1 ? r : 0; // 見つからなければ 0(ヘッダー行は対象外)
+}
+
+function uploadPhoto_(body) {
+  const photoId = String(body.photoId || '');
+  if (!/^ph_[A-Za-z0-9_-]+$/.test(photoId) || !body.data) return { ok: false, error: 'bad_request' };
+  const sh = ensureSheet_(SHEET_NAMES.PHOTOS, HEADERS.PHOTOS);
+  const row = findPhotoRow_(sh, photoId);
+  if (row) {
+    // 送信済み(再送)なら既存のファイルを返す
+    const fileId = sh.getRange(row, 6).getValue();
+    try {
+      if (fileId && !DriveApp.getFileById(fileId).isTrashed()) return { ok: true, fileId: fileId, existed: true };
+    } catch (err) {}
+    sh.deleteRow(row);
+  }
+  const mime = body.mime || 'image/jpeg';
+  const blob = Utilities.newBlob(Utilities.base64Decode(body.data), mime, photoId + '.jpg');
+  const file = getPhotoFolder_().createFile(blob);
+  file.setDescription([body.winner || '', body.desc || ''].join(' ').trim());
+  sh.appendRow([photoId, body.gameId || '', body.gameAt ? fmtDate_(body.gameAt) : '', body.winner || '', body.desc || '', file.getId(), file.getUrl(), fmtDate_(Date.now())]);
+  return { ok: true, fileId: file.getId() };
+}
+
+function getPhoto_(photoId) {
+  const sh = ensureSheet_(SHEET_NAMES.PHOTOS, HEADERS.PHOTOS);
+  const row = findPhotoRow_(sh, photoId);
+  if (!row) return { ok: false, error: 'not_found' };
+  const fileId = sh.getRange(row, 6).getValue();
+  try {
+    const blob = DriveApp.getFileById(fileId).getBlob();
+    return { ok: true, fileId: fileId, mime: blob.getContentType() || 'image/jpeg', data: Utilities.base64Encode(blob.getBytes()) };
+  } catch (err) {
+    return { ok: false, error: 'not_found' };
+  }
+}
+
+function deletePhoto_(photoId) {
+  const sh = ensureSheet_(SHEET_NAMES.PHOTOS, HEADERS.PHOTOS);
+  const row = findPhotoRow_(sh, photoId);
+  if (!row) return { ok: true, missing: true };
+  const fileId = sh.getRange(row, 6).getValue();
+  try { DriveApp.getFileById(fileId).setTrashed(true); } catch (err) {}
+  sh.deleteRow(row);
+  return { ok: true };
+}
+
+function loadPhotoUrlMap_() {
+  const map = {};
+  const sh = ensureSheet_(SHEET_NAMES.PHOTOS, HEADERS.PHOTOS);
+  const data = sh.getDataRange().getValues();
+  for (let r = 1; r < data.length; r++) if (data[r][0]) map[data[r][0]] = data[r][6];
+  return map;
+}
+
+// 局履歴の「写真」セル: 1枚ならリンク、複数和了で複数枚ならURLを改行区切り
+function photoCell_(ev, photoUrls) {
+  if (!ev || ev.type !== 'WIN' || !ev.winners) return '';
+  const urls = ev.winners.map((w) => (w.photo ? photoUrls[w.photo] : null)).filter(Boolean);
+  if (!urls.length) return '';
+  if (urls.length === 1) return '=HYPERLINK("' + urls[0] + '","📷 写真")';
+  return urls.join('\n');
 }
 
 /**
