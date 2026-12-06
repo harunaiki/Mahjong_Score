@@ -1,6 +1,14 @@
 /**
  * 麻雀点数記録アプリ - Google Apps Script バックエンド (15章準拠)
- * Backend Version: 2.5 (対応アプリ: v2.5.0以降 / 準拠する要件定義書・設計書バージョン: 2.5)
+ * Backend Version: 2.6 (対応アプリ: v2.6.0以降 / 準拠する要件定義書・設計書バージョン: 2.6)
+ *
+ * v2.6 変更点(F-40 成績の共有・閲覧リンク):
+ *   - 閲覧専用トークン(スクリプトプロパティ VIEW_TOKEN。アプリから自動発行)を追加。
+ *     doPost: issueViewToken(発行・作り直し・金額表示の設定)/ revokeViewToken(停止)。合言葉 TOKEN が必要。
+ *     doGet:  ?action=view&vt=閲覧トークン … 終了済み対局・プレイヤー名・会を「読むだけ」で返す。
+ *             合言葉 TOKEN は不要・書き込みは一切できない。写真の情報は返さない。
+ *             金額を表示しない設定(VIEW_HIDE_YEN=1)では、収支・場代・レートなど金額データを取り除いてから返す。
+ *   - スプレッドシートの列・シートの追加はなし。コードを貼り替えて新バージョンでデプロイするだけでよい。
  *
  * v2.5 変更点(F-39 和了の写真):
  *   - 写真を Google Drive のフォルダ「麻雀点数アプリ_写真」(スプレッドシートと同じフォルダに自動作成)に保存する。
@@ -218,6 +226,7 @@ function doGet(e) {
     const settings = readAllSettings_();
     return jsonOut_({ ok: true, games, players, sessions, settings });
   }
+  if (action === 'view') return jsonOut_(viewData_(p.vt));
   if (action === 'get') {
     if (!checkToken_(p.token)) return jsonOut_({ ok: false, error: 'unauthorized' });
     const ids = (p.ids || '').split(',').filter(Boolean);
@@ -275,10 +284,86 @@ function doPost(e) {
     }
     if (body.action === 'uploadPhoto') return jsonOut_(uploadPhoto_(body));
     if (body.action === 'deletePhoto') return jsonOut_(deletePhoto_(body.photoId));
+    if (body.action === 'issueViewToken') return jsonOut_(issueViewToken_(body));
+    if (body.action === 'revokeViewToken') return jsonOut_(revokeViewToken_());
     return jsonOut_({ ok: false, error: 'bad_request' });
   } finally {
     lock.releaseLock();
   }
+}
+
+// ---- v2.6(F-40): 閲覧リンク(閲覧専用トークン) ----
+function newViewToken_() {
+  return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');
+}
+function issueViewToken_(body) {
+  const props = PropertiesService.getScriptProperties();
+  let vt = props.getProperty('VIEW_TOKEN');
+  if (!vt || body.regenerate) {
+    vt = newViewToken_();
+    props.setProperty('VIEW_TOKEN', vt);
+  }
+  if (body.hideYen != null) props.setProperty('VIEW_HIDE_YEN', body.hideYen ? '1' : '0');
+  return { ok: true, viewToken: vt, hideYen: props.getProperty('VIEW_HIDE_YEN') !== '0' };
+}
+function revokeViewToken_() {
+  PropertiesService.getScriptProperties().deleteProperty('VIEW_TOKEN');
+  return { ok: true };
+}
+// 金額(円)に関わる値を取り除く
+function stripYen_(game) {
+  (game.result || []).forEach(function (r) {
+    delete r.yen;
+    delete r.chipYen;
+  });
+  delete game.venue;
+  if (game.rules) {
+    if (game.rules.bet) game.rules.bet = { enabled: false, ratePerPt: 0 };
+    if (game.rules.chip) game.rules.chip.valuePerChip = 0;
+  }
+}
+function stripPhotos_(game) {
+  (game.events || []).forEach(function (ev) {
+    (ev.winners || []).forEach(function (w) {
+      delete w.photo;
+    });
+  });
+}
+function viewData_(vt) {
+  const props = PropertiesService.getScriptProperties();
+  const expected = props.getProperty('VIEW_TOKEN');
+  if (!expected) return { ok: false, error: 'view_disabled' };
+  if (!vt || String(vt) !== expected) return { ok: false, error: 'unauthorized' };
+  const hideYen = props.getProperty('VIEW_HIDE_YEN') !== '0';
+  const sh = ensureSheet_(SHEET_NAMES.RAW, HEADERS.RAW);
+  const data = sh.getDataRange().getValues();
+  const games = [];
+  for (let r = 1; r < data.length; r++) {
+    if (!data[r][0]) continue;
+    let g;
+    try {
+      g = JSON.parse(data[r][2]);
+    } catch (err) {
+      continue;
+    }
+    if (!g || g.deleted || g.status !== 'finished') continue;
+    stripPhotos_(g);
+    if (hideYen) stripYen_(g);
+    games.push(g);
+  }
+  const players = readAllPlayers_().map(function (p) {
+    return { id: p.id, name: p.name, archived: p.archived, deleted: p.deleted };
+  });
+  const sessions = readAllSessions_()
+    .filter(function (s) {
+      return !s.deleted;
+    })
+    .map(function (s) {
+      const o = { id: s.id, name: s.name, startedAt: s.startedAt, endedAt: s.endedAt, memo: s.memo, updatedAt: s.updatedAt };
+      if (!hideYen && s.venue) o.venue = s.venue;
+      return o;
+    });
+  return { ok: true, hideYen: hideYen, generatedAt: Date.now(), games: games, players: players, sessions: sessions };
 }
 
 function readAllPlayers_() {
