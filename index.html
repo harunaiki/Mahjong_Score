@@ -258,6 +258,16 @@ input,select{font-family:inherit;}
 .score-row .fu{font-size:14.5px;}
 .score-row .pts{font-size:14.5px;font-weight:700;color:var(--accent);}
 .score-row:active{background:#f5f5f7;}
+.yk-top{display:flex;align-items:center;gap:8px;padding:10px 14px 0;flex-wrap:wrap;}
+.yk-top .yk-total{margin-left:auto;font-weight:800;color:var(--accent);font-size:14px;}
+.chip small{font-size:10px;font-weight:400;margin-left:2px;}
+.yk-dora{display:flex;flex-wrap:wrap;gap:10px 16px;padding:4px 14px 12px;}
+.yk-d{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;}
+.yk-d button{width:30px;height:30px;border-radius:50%;background:#eef0f4;font-size:16px;font-weight:800;}
+.yk-d b{min-width:16px;text-align:center;}
+.suggest{background:#fff3c4 !important;}
+.hist-yaku{font-size:12px;color:var(--sub);margin-top:2px;}
+.linkbtn{color:var(--accent);font-size:12px;font-weight:700;background:none;padding:0 4px;}
 .direct-row{display:flex;justify-content:space-between;align-items:center;padding:13px 14px;border-top:1px solid var(--line);}
 .direct-row .pts{font-weight:700;color:var(--accent);}
 
@@ -369,6 +379,22 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 .metric-cell .l{font-size:11.5px;color:var(--sub);margin-top:2px;}
 .rival-row{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:13px;}
 .rival-row:last-child{border-bottom:none;}
+select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:14px;color:var(--text);}
+.rk-metrics{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+.rk-metrics .chip{flex:0 0 auto;}
+.rk-row{display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:1px solid var(--line);cursor:pointer;}
+.rk-row:last-child{border-bottom:none;}
+.rk-no{width:28px;text-align:center;font-weight:800;color:var(--sub);font-size:15px;}
+.rk-name{flex:1;font-weight:700;font-size:15px;min-width:0;}
+.rk-sub{display:block;font-size:11px;font-weight:400;color:var(--sub);margin-top:2px;}
+.rk-val{font-weight:800;font-size:16px;white-space:nowrap;}
+.rk-val.pos{color:var(--plus);} .rk-val.neg{color:var(--minus);}
+.yk-stat{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--line);font-size:13px;}
+.yk-stat:last-child{border-bottom:none;}
+.yk-n{width:86px;font-weight:700;}
+.yk-bar{flex:1;height:8px;background:#eef0f4;border-radius:4px;overflow:hidden;}
+.yk-bar i{display:block;height:100%;background:var(--accent);border-radius:4px;}
+.yk-c{width:84px;text-align:right;color:var(--sub);font-size:12px;}
 </style>
 </head>
 <body>
@@ -383,9 +409,9 @@ label.flabel{font-size:12.5px;color:var(--sub);display:block;margin:12px 14px 4p
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.2.4';
-const SPEC_VERSION = '2.2';
-const BUILD_DATE = '2026-12-05';
+const APP_VERSION = '2.3.0';
+const SPEC_VERSION = '2.3';
+const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
 // どの端末で開いても入力なしで同期が有効になる(localStorageの値があればそちらが優先)。
@@ -1465,7 +1491,9 @@ const sync = (function () {
     const withDeltas = games.map((g) => {
       if (!Array.isArray(g.events) || g.events.length === 0 || g.deleted) return g;
       try {
-        return Object.assign({}, g, { eventDeltas: engine.eventDeltas(g) });
+        // v2.3: 局履歴シートの「役」列用の表示文字列(イベントと同じ並び)
+        const eventYaku = g.events.map((ev) => (ev.type === 'WIN' ? ev.winners.map((w) => (ev.winners.length > 1 ? (g.seats[w.seat].name || '') + ' ' : '') + yaku.summary(w)).filter((x) => x.trim()).join(' / ') : ''));
+        return Object.assign({}, g, { eventDeltas: engine.eventDeltas(g), eventYaku });
       } catch (e) {
         return g;
       }
@@ -1796,7 +1824,80 @@ const stats = (function () {
     return list;
   }
 
-  return { hasEventLog, computeEventStats, styleMetrics, summary, rivalStats, filterGames };
+  // ---- v2.3(F-18): 集計 ----
+  // 1対局の和了一覧(打点・役つき)。打点は本場・供託を含まない素の支払総額
+  function winsOf(game) {
+    const out = [];
+    if (!hasEventLog(game)) return out;
+    let s = engine.initialState(game);
+    game.events.forEach((ev) => {
+      if (ev.type === 'WIN') {
+        ev.winners.forEach((w) => {
+          const role = w.seat === s.dealerIdx ? 'dealer' : 'child';
+          const total = w.directPoints != null ? w.directPoints : domain.winPayments(w.han, w.fu, role, ev.method, engine.paymentOpts(game)).total;
+          out.push({ game, seat: w.seat, playerId: game.seats[w.seat].playerId, method: ev.method, han: w.han, fu: w.fu, points: total, dealer: role === 'dealer', yaku: w.yaku || [], dora: w.dora || {}, open: !!w.open, kyoku: ev.kyoku, at: ev.at });
+        });
+      }
+      s = engine.applyEvent(s, game, ev);
+    });
+    return out;
+  }
+  // 役の出現回数(playerId 省略時は全員)
+  function yakuStats(games, playerId) {
+    let wins = 0, recorded = 0;
+    const counts = {};
+    const dora = { dora: 0, aka: 0, ura: 0, nuki: 0 };
+    games.forEach((g) => winsOf(g).forEach((w) => {
+      if (playerId && w.playerId !== playerId) return;
+      wins++;
+      if (!w.yaku.length && !Object.keys(w.dora).length) return;
+      recorded++;
+      w.yaku.forEach((id) => { counts[id] = (counts[id] || 0) + 1; });
+      Object.keys(dora).forEach((k) => { dora[k] += w.dora[k] || 0; });
+    }));
+    const list = Object.keys(counts).map((id) => ({ id, count: counts[id], rate: recorded ? counts[id] / recorded : 0 })).sort((a, b) => b.count - a.count);
+    return { wins, recorded, list, dora };
+  }
+  // 全体ランキングの元データ(1人1行)
+  function ranking(games) {
+    const ids = [];
+    games.forEach((g) => (g.result || []).forEach((r) => { if (!ids.includes(r.playerId)) ids.push(r.playerId); }));
+    const maxWin = {};
+    games.forEach((g) => winsOf(g).forEach((w) => { maxWin[w.playerId] = Math.max(maxWin[w.playerId] || 0, w.points); }));
+    return ids.map((pid) => {
+      const sm = summary(games, pid);
+      const sty = styleMetrics(games, pid);
+      return {
+        playerId: pid,
+        count: sm.count,
+        sumPt: sm.sumPt,
+        avgPt: sm.count ? sm.sumPt / sm.count : 0,
+        avgRank: sm.avgRank,
+        topRate: sm.count ? (sm.rankCounts[1] || 0) / sm.count : 0,
+        rentaiRate: sm.rentaiRate,
+        lastAvoidRate: sm.lastAvoidRate,
+        sumYen: sm.sumYen,
+        winRate: sty.winRate,
+        dealRate: sty.dealRate,
+        riichiRate: sty.riichiRate,
+        avgWinPoints: sty.avgWinPoints,
+        maxWin: maxWin[pid] || null,
+      };
+    });
+  }
+  // 記録(最高打点・役満・1対局の最高pt)
+  function records(games) {
+    const wins = [];
+    games.forEach((g) => winsOf(g).forEach((w) => wins.push(w)));
+    const topWins = wins.slice().sort((a, b) => b.points - a.points || (a.at || 0) - (b.at || 0)).slice(0, 5);
+    const yakuman = wins.filter((w) => w.han >= 13 || w.yaku.some((id) => yaku.BY_ID[id] && yaku.BY_ID[id].ym));
+    const games2 = [];
+    games.forEach((g) => (g.result || []).forEach((r) => games2.push({ game: g, playerId: r.playerId, totalPt: r.totalPt })));
+    const topGames = games2.sort((a, b) => b.totalPt - a.totalPt).slice(0, 5);
+    return { topWins, yakuman, topGames };
+  }
+
+  return { hasEventLog, computeEventStats, styleMetrics, summary, rivalStats, filterGames, winsOf, yakuStats, ranking, records };
 })();
 
 // ==== share ==== 結果共有画像(F-31)・QR/URLデータ共有(F-32)の非DOM純粋関数(6.11〜6.12)
@@ -1857,6 +1958,161 @@ const share = (function () {
   }
 
   return { compress, decompress, encodePayload, decodePayload, b64urlEncode, b64urlDecode };
+})();
+
+// ==== yaku ==== v2.3(F-37): 役の辞書・翻数合計・音声テキストの解析(非DOM純粋関数)
+const yaku = (function () {
+  'use strict';
+  // closed=門前の翻数 / open=鳴きありの翻数(0=門前限定) / ym=役満 / r=音声認識用の読み
+  const LIST = [
+    { id: 'riichi', name: 'リーチ', closed: 1, open: 0, r: ['リーチ', '立直', 'りいち'] },
+    { id: 'tsumo', name: 'ツモ', closed: 1, open: 0, r: ['ツモ', '門前ツモ', 'メンゼンツモ', 'メンツモ', '門前清自摸和', '自摸'] },
+    { id: 'pinfu', name: '平和', closed: 1, open: 0, r: ['平和', 'ピンフ', 'ぴんふ', 'へいわ'] },
+    { id: 'tanyao', name: 'タンヤオ', closed: 1, open: 1, r: ['タンヤオ', '断么九', '断幺九', 'たんやお', '短夜'] },
+    { id: 'ippatsu', name: '一発', closed: 1, open: 0, r: ['一発', 'イッパツ', '1発', 'いっぱつ'] },
+    { id: 'haku', name: '白', closed: 1, open: 1, r: ['白', 'ハク', 'はく', 'しろ'] },
+    { id: 'hatsu', name: '發', closed: 1, open: 1, r: ['發', '発', 'ハツ', 'はつ'] },
+    { id: 'chun', name: '中', closed: 1, open: 1, r: ['中', 'チュン', 'ちゅん'] },
+    { id: 'bakaze', name: '場風', closed: 1, open: 1, r: ['場風', 'ばかぜ'] },
+    { id: 'jikaze', name: '自風', closed: 1, open: 1, r: ['自風', 'じかぜ', '門風'] },
+    { id: 'iipeiko', name: '一盃口', closed: 1, open: 0, r: ['一盃口', 'イーペーコー', 'いーぺーこー', 'イーペイコウ'] },
+    { id: 'haitei', name: '海底摸月', closed: 1, open: 1, r: ['海底摸月', '海底', 'ハイテイ', 'はいてい'] },
+    { id: 'houtei', name: '河底撈魚', closed: 1, open: 1, r: ['河底撈魚', '河底', 'ホウテイ', 'ほうてい'] },
+    { id: 'rinshan', name: '嶺上開花', closed: 1, open: 1, r: ['嶺上開花', '嶺上', 'リンシャン', 'りんしゃん'] },
+    { id: 'chankan', name: '槍槓', closed: 1, open: 1, r: ['槍槓', 'チャンカン', 'ちゃんかん'] },
+    { id: 'dbl_riichi', name: 'ダブルリーチ', closed: 2, open: 0, r: ['ダブルリーチ', 'ダブリー', 'だぶりー'] },
+    { id: 'chiitoi', name: '七対子', closed: 2, open: 0, r: ['七対子', 'チートイツ', 'チートイ', 'ちーといつ', 'ちーとい', '七対'] },
+    { id: 'sanshoku', name: '三色同順', closed: 2, open: 1, r: ['三色同順', '三色', 'サンショク', 'さんしょく'] },
+    { id: 'ittsu', name: '一気通貫', closed: 2, open: 1, r: ['一気通貫', '一通', 'イッツー', 'いっつー', 'イッキツウカン'] },
+    { id: 'chanta', name: '混全帯幺九', closed: 2, open: 1, r: ['混全帯幺九', '混全帯么九', 'チャンタ', 'ちゃんた'] },
+    { id: 'toitoi', name: '対々和', closed: 2, open: 2, r: ['対々和', '対対和', 'トイトイ', 'といとい', 'トイトイホー'] },
+    { id: 'sanankou', name: '三暗刻', closed: 2, open: 2, r: ['三暗刻', 'サンアンコー', 'さんあんこー', 'サンアンコウ'] },
+    { id: 'sanshoku_doukou', name: '三色同刻', closed: 2, open: 2, r: ['三色同刻', 'サンショクドウコー', 'さんしょくどうこー'] },
+    { id: 'sankantsu', name: '三槓子', closed: 2, open: 2, r: ['三槓子', 'サンカンツ', 'さんかんつ'] },
+    { id: 'shousangen', name: '小三元', closed: 2, open: 2, r: ['小三元', 'ショウサンゲン', 'しょうさんげん'] },
+    { id: 'honroutou', name: '混老頭', closed: 2, open: 2, r: ['混老頭', 'ホンロートー', 'ほんろーとー', 'ホンロウトウ'] },
+    { id: 'ryanpeiko', name: '二盃口', closed: 3, open: 0, r: ['二盃口', 'リャンペーコー', 'りゃんぺーこー', 'リャンペイコウ'] },
+    { id: 'honitsu', name: '混一色', closed: 3, open: 2, r: ['混一色', 'ホンイツ', 'ほんいつ', 'ホンイーソー'] },
+    { id: 'junchan', name: '純全帯幺九', closed: 3, open: 2, r: ['純全帯幺九', '純全帯么九', '純チャン', 'ジュンチャン', 'じゅんちゃん'] },
+    { id: 'chinitsu', name: '清一色', closed: 6, open: 5, r: ['清一色', 'チンイツ', 'ちんいつ', 'チンイーソー'] },
+    { id: 'kokushi', name: '国士無双', ym: 1, r: ['国士無双', '国士', 'コクシ', 'こくし'] },
+    { id: 'suuankou', name: '四暗刻', ym: 1, r: ['四暗刻', 'スーアンコー', 'すーあんこー', 'スーアンコウ'] },
+    { id: 'daisangen', name: '大三元', ym: 1, r: ['大三元', 'ダイサンゲン', 'だいさんげん'] },
+    { id: 'shousuushii', name: '小四喜', ym: 1, r: ['小四喜', 'ショウスーシー', 'しょうすーしー'] },
+    { id: 'daisuushii', name: '大四喜', ym: 1, r: ['大四喜', 'ダイスーシー', 'だいすーしー'] },
+    { id: 'tsuuiisou', name: '字一色', ym: 1, r: ['字一色', 'ツーイーソー', 'つーいーそー'] },
+    { id: 'chinroutou', name: '清老頭', ym: 1, r: ['清老頭', 'チンロートー', 'ちんろーとー', 'チンロウトウ'] },
+    { id: 'ryuuiisou', name: '緑一色', ym: 1, r: ['緑一色', 'リューイーソー', 'りゅーいーそー', 'リュウイーソー'] },
+    { id: 'chuuren', name: '九蓮宝燈', ym: 1, r: ['九蓮宝燈', 'チューレン', 'ちゅーれん', 'チューレンポートー'] },
+    { id: 'suukantsu', name: '四槓子', ym: 1, r: ['四槓子', 'スーカンツ', 'すーかんつ'] },
+    { id: 'tenhou', name: '天和', ym: 1, r: ['天和', 'テンホー', 'てんほー', 'テンホウ'] },
+    { id: 'chiihou', name: '地和', ym: 1, r: ['地和', 'チーホー', 'ちーほー', 'チーホウ'] },
+  ];
+  const BY_ID = {};
+  LIST.forEach((y) => { BY_ID[y.id] = y; });
+  // チップの初期の並び(よく出る順)
+  const DEFAULT_ORDER = ['riichi', 'tsumo', 'tanyao', 'pinfu', 'ippatsu', 'haku', 'hatsu', 'chun', 'bakaze', 'jikaze', 'iipeiko', 'chiitoi', 'honitsu', 'toitoi', 'sanshoku', 'ittsu', 'chanta', 'sanankou', 'haitei', 'houtei', 'rinshan', 'dbl_riichi'];
+  const DORA_KEYS = ['dora', 'aka', 'ura', 'nuki'];
+  const DORA_LABEL = { dora: 'ドラ', aka: '赤', ura: '裏', nuki: '北' };
+
+  function name(id) {
+    return BY_ID[id] ? BY_ID[id].name : id;
+  }
+  // 役1つの翻数(鳴きありで門前限定の役は0)。役満は13
+  function hanOf(id, isOpen) {
+    const y = BY_ID[id];
+    if (!y) return 0;
+    if (y.ym) return 13;
+    return isOpen ? y.open : y.closed;
+  }
+  function isMenzenOnly(id) {
+    const y = BY_ID[id];
+    return !!(y && !y.ym && y.open === 0);
+  }
+  function doraTotal(dora) {
+    if (!dora) return 0;
+    return DORA_KEYS.reduce((s, k) => s + (dora[k] || 0), 0);
+  }
+  // 役+ドラの翻数合計。役満を含むときは役満の数×13(ドラは数えない)
+  function totalHan(ids, isOpen, dora) {
+    const list = (ids || []).filter((id) => BY_ID[id]);
+    const ym = list.filter((id) => BY_ID[id].ym).length;
+    if (ym) return ym * 13;
+    return list.reduce((s, id) => s + hanOf(id, isOpen), 0) + doraTotal(dora);
+  }
+  // 点数の段階(1〜4翻はそのまま、満貫5/跳満6/倍満8/三倍満11/役満13×N)
+  function tierOf(han) {
+    if (han <= 4) return han;
+    if (han === 5) return 5;
+    if (han <= 7) return 6;
+    if (han <= 10) return 8;
+    if (han <= 12) return 11;
+    return Math.floor(han / 13) * 13;
+  }
+  // 和了者 w({yaku, dora, open}) の表示文字列 例「リーチ・ツモ・ドラ1・赤1」
+  function summary(w) {
+    if (!w) return '';
+    const parts = (w.yaku || []).map(name);
+    DORA_KEYS.forEach((k) => {
+      if (w.dora && w.dora[k]) parts.push(DORA_LABEL[k] + w.dora[k]);
+    });
+    return parts.join('・');
+  }
+
+  // ---- 音声テキストの解析 ----
+  function normalize(t) {
+    return String(t || '')
+      .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60)) // カタカナ→ひらがな
+      .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+      .replace(/[\s、。,.・ー〜~]/g, '')
+      .toLowerCase();
+  }
+  const KANSUJI = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, いち: 1, さん: 3, よん: 4, ご: 5, ろく: 6, なな: 7, はち: 8 };
+  // 読み→役ID(長い読みから照合)
+  const READINGS = [];
+  LIST.forEach((y) => y.r.concat([y.name]).forEach((r) => READINGS.push({ k: normalize(r), id: y.id })));
+  READINGS.sort((a, b) => b.k.length - a.k.length);
+
+  // 「リーチ ツモ タンヤオ ドラ2 赤1」→ { yaku:[...], dora:{dora:2, aka:1}, unknown:'' }
+  function parseSpeech(text) {
+    let t = normalize(text);
+    const dora = {};
+    const numRe = '(\\d+|一|二|三|四|五|六|七|八|いち|さん|よん|ご|ろく|なな|はち)?';
+    const toNum = (x) => (x == null ? null : /^\d+$/.test(x) ? +x : KANSUJI[x] || null);
+    // 赤ドラ・裏ドラ・抜きドラを先に取り出す(「ドラ」より先)
+    const specials = [
+      { key: 'aka', re: new RegExp('(?:赤|あか)(?:どら)?' + numRe, 'g') },
+      { key: 'ura', re: new RegExp('(?:裏|うら)(?:どら)?' + numRe, 'g') },
+      { key: 'nuki', re: new RegExp('(?:抜きどら|ぬきどら|北どら|きたどら|ぺー)' + numRe, 'g') },
+    ];
+    specials.forEach((sp) => {
+      t = t.replace(sp.re, (_, n) => {
+        dora[sp.key] = (dora[sp.key] || 0) + (toNum(n) || 1);
+        return ' ';
+      });
+    });
+    // 「どらどら」=2、「どら3」=3
+    t = t.replace(new RegExp('((?:どら)+)' + numRe, 'g'), (_, d, n) => {
+      dora.dora = (dora.dora || 0) + (toNum(n) || d.length / 2);
+      return ' ';
+    });
+    const ids = [];
+    let rest = '';
+    let i = 0;
+    while (i < t.length) {
+      const hit = READINGS.find((r) => r.k && t.startsWith(r.k, i));
+      if (hit) {
+        if (!ids.includes(hit.id)) ids.push(hit.id);
+        i += hit.k.length;
+      } else {
+        if (t[i] !== ' ') rest += t[i];
+        i++;
+      }
+    }
+    return { yaku: ids, dora, unknown: rest };
+  }
+
+  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, summary, normalize, parseSpeech };
 })();
 
 // ==== voice ==== 音声読み上げ(F-36。6.16。Web Speech API。非対応環境は無音でスキップ)
@@ -1945,6 +2201,8 @@ const ui = (function () {
   const $tabbar = document.getElementById('tabbar');
 
   const S = {
+    statsFilter: { period: 'all', mode: 'all', session: 'all', tab: 'rank', metric: 'sumPt', minGames: 1, yakuPlayer: 'all' }, // v2.3(F-18)
+    statsBack: '#/records',
     players: storage.getPlayers(),
     setup: { mode: 'yonma', seatPlayerIds: [null, null, null, null], emptySeatSide: 'top', bottomIdx: 0 },
     game: storage.getActiveGame(),
@@ -2131,7 +2389,7 @@ const ui = (function () {
     const r = currentRoute();
     let tab = 'game';
     if (r.startsWith('#/settings')) tab = 'settings';
-    else if (r.startsWith('#/records') || r.startsWith('#/players-stats')) tab = 'records';
+    else if (r.startsWith('#/records') || r.startsWith('#/players-stats') || r === '#/stats') tab = 'records';
     else if (r.startsWith('#/misc')) tab = 'misc';
     document.querySelectorAll('.tabbtn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   }
@@ -2190,6 +2448,10 @@ const ui = (function () {
       const pid = decodeURIComponent(r.split('/')[2] || '');
       $app.innerHTML = screenPlayerDetail(pid);
       bindPlayerDetailScreen(pid);
+    } else if (r === '#/stats') {
+      showTabbar(true);
+      $app.innerHTML = screenStats();
+      bindStatsScreen();
     } else if (r === '#/players-stats') {
       showTabbar(true);
       $app.innerHTML = screenPlayersStats();
@@ -3444,6 +3706,7 @@ const ui = (function () {
     return {
       voiceEnabled: app.voiceEnabled !== false, // デフォルトON
       rotateSheets: app.rotateSheets !== false, // デフォルトON
+      voiceYakuInput: app.voiceYakuInput === true, // v2.3: 音声で役入力(試験的。デフォルトOFF)
     };
   }
   function setAppSetting(key, value) {
@@ -3603,11 +3866,20 @@ const ui = (function () {
           else if (pay.allSame) payLine = fmtPts(pay.detail.childEach) + '∀';
           else payLine = fmtPts(pay.detail.childPays) + '-' + fmtPts(pay.detail.dealerPays);
         }
+        // v2.3: 役の表示と、役の合計と入力翻数の食い違いの注意
+        const ykSum = yaku.summary(w);
+        let ykLine = '';
+        if (ykSum) {
+          const t = yaku.totalHan(w.yaku, w.open, w.dora);
+          const mismatch = w.directPoints == null && (w.yaku || []).length && yaku.tierOf(t) !== yaku.tierOf(w.han);
+          ykLine = '<div class="l3">役: ' + ykSum + '(' + t + '翻)</div>' +
+            (mismatch ? '<div class="l3" style="color:var(--red);">※役の合計(' + t + '翻)と入力した翻数(' + w.han + '翻)が違います</div>' : '');
+        }
         blocks.push(
           '<div class="settle-info-block"><div class="l1">' + nm(w.seat) + '</div>' +
           '<div class="l2">' + methodLine + '</div>' +
           '<div class="l1">' + scoreLine + '</div>' +
-          '<div class="l3">' + payLine + '</div></div>'
+          '<div class="l3">' + payLine + '</div>' + ykLine + '</div>'
         );
       });
       const gameLines = [];
@@ -3765,6 +4037,246 @@ const ui = (function () {
     };
   }
 
+  // =================================================================
+  // v2.3(F-37): 役の記録(役チップ+ドラ枚数+音声入力)
+  // =================================================================
+  // 選んだ人がよく使う役を先頭に(過去の和了から集計)
+  function yakuOrderFor(playerId) {
+    const count = {};
+    const games = storage.getGames().filter((g) => !g.deleted);
+    if (S.game) games.push(S.game);
+    games.forEach((g) => {
+      const seat = g.seats.findIndex((s) => s.playerId === playerId);
+      (g.events || []).forEach((ev) => {
+        if (ev.type !== 'WIN') return;
+        ev.winners.forEach((w) => {
+          if (seat >= 0 && w.seat !== seat) return;
+          (w.yaku || []).forEach((id) => { count[id] = (count[id] || 0) + (seat >= 0 ? 3 : 1); });
+        });
+      });
+    });
+    const ids = yaku.DEFAULT_ORDER.concat(yaku.LIST.map((y) => y.id).filter((id) => !yaku.DEFAULT_ORDER.includes(id) && count[id]));
+    return ids.sort((a, b) => (count[b] || 0) - (count[a] || 0) || ids.indexOf(a) - ids.indexOf(b));
+  }
+
+  // st: { yaku:[], open:bool, dora:{dora,aka,ura,nuki} } / ctx: { playerId, riichi, method, mode }
+  function newYakuState(ctx, base) {
+    const st = { yaku: [], open: false, dora: { dora: 0, aka: 0, ura: 0, nuki: 0 } };
+    if (base) {
+      st.yaku = (base.yaku || []).slice();
+      st.open = !!base.open;
+      Object.assign(st.dora, base.dora || {});
+      return st;
+    }
+    if (ctx.riichi) st.yaku.push('riichi');
+    if (ctx.method === 'tsumo') st.yaku.push('tsumo');
+    return st;
+  }
+  function yakuPickerHtml(st, ctx) {
+    const order = yakuOrderFor(ctx.playerId);
+    const shown = order.slice(0, 12);
+    st.yaku.forEach((id) => { if (!shown.includes(id)) shown.push(id); });
+    const total = yaku.totalHan(st.yaku, st.open, st.dora);
+    const chip = (id) => {
+      const off = st.open && yaku.isMenzenOnly(id);
+      return '<button class="chip yk' + (st.yaku.includes(id) ? ' selected' : '') + '" data-yk="' + id + '"' + (off ? ' disabled style="opacity:.3;"' : '') + '>' + yaku.name(id) + '</button>';
+    };
+    const doraKeys = ['dora', 'aka'].concat(ctx.riichi || st.dora.ura || st.yaku.includes('riichi') || st.yaku.includes('dbl_riichi') ? ['ura'] : []).concat(ctx.mode === 'sanma' || st.dora.nuki ? ['nuki'] : []);
+    return (
+      '<div class="yk-top">' +
+      '<button class="chip' + (st.open ? ' selected' : '') + '" data-yk-open' + (ctx.riichi ? ' disabled style="opacity:.4;"' : '') + '>鳴きあり</button>' +
+      (appSettings().voiceYakuInput ? '<button class="chip" data-yk-voice>🎤 音声</button>' : '') +
+      '<span class="yk-total">' + (st.yaku.length || yaku.doraTotal(st.dora) ? '合計 ' + total + '翻' : '役は任意') + '</span>' +
+      '</div>' +
+      '<div class="chips" style="padding-top:4px;">' + shown.map(chip).join('') + '<button class="chip" data-yk-more>その他の役…</button></div>' +
+      '<div class="yk-dora">' +
+      doraKeys.map((k) => '<span class="yk-d"><span>' + yaku.DORA_LABEL[k] + '</span><button data-yk-dec="' + k + '">−</button><b>' + (st.dora[k] || 0) + '</b><button data-yk-inc="' + k + '">＋</button></span>').join('') +
+      '</div>'
+    );
+  }
+  function toggleYaku(st, id) {
+    if (st.yaku.includes(id)) st.yaku = st.yaku.filter((x) => x !== id);
+    else {
+      st.yaku.push(id);
+      // 同時に成立しない組み合わせを外す
+      const excl = { riichi: ['dbl_riichi'], dbl_riichi: ['riichi'], pinfu: ['chiitoi'], chiitoi: ['pinfu', 'iipeiko', 'ryanpeiko'], iipeiko: ['ryanpeiko', 'chiitoi'], ryanpeiko: ['iipeiko', 'chiitoi'], chanta: ['junchan', 'honroutou'], junchan: ['chanta'], honitsu: ['chinitsu'], chinitsu: ['honitsu'], haitei: ['houtei'], houtei: ['haitei'] };
+      (excl[id] || []).forEach((x) => { st.yaku = st.yaku.filter((y) => y !== x); });
+    }
+  }
+  function bindYakuPicker(box, st, ctx, onChange, rotateDeg) {
+    const redraw = () => {
+      box.innerHTML = yakuPickerHtml(st, ctx);
+      bindYakuPicker(box, st, ctx, onChange, rotateDeg);
+      if (onChange) onChange();
+    };
+    box.querySelectorAll('[data-yk]').forEach((b) =>
+      b.addEventListener('click', () => {
+        if (b.disabled) return;
+        toggleYaku(st, b.dataset.yk);
+        redraw();
+      })
+    );
+    const openBtn = box.querySelector('[data-yk-open]');
+    if (openBtn) openBtn.onclick = () => {
+      if (openBtn.disabled) return;
+      st.open = !st.open;
+      if (st.open) st.yaku = st.yaku.filter((id) => !yaku.isMenzenOnly(id));
+      else if (ctx.method === 'tsumo' && !st.yaku.includes('tsumo')) st.yaku.push('tsumo');
+      redraw();
+    };
+    box.querySelectorAll('[data-yk-inc]').forEach((b) => b.addEventListener('click', () => {
+      st.dora[b.dataset.ykInc] = Math.min(20, (st.dora[b.dataset.ykInc] || 0) + 1);
+      redraw();
+    }));
+    box.querySelectorAll('[data-yk-dec]').forEach((b) => b.addEventListener('click', () => {
+      st.dora[b.dataset.ykDec] = Math.max(0, (st.dora[b.dataset.ykDec] || 0) - 1);
+      redraw();
+    }));
+    box.querySelector('[data-yk-more]').onclick = () => openYakuMore(st, ctx, redraw, rotateDeg);
+    const vb = box.querySelector('[data-yk-voice]');
+    if (vb) vb.onclick = () => startYakuVoice(vb, st, ctx, redraw);
+  }
+  // 全役の一覧(翻数別)
+  function openYakuMore(st, ctx, onDone, rotateDeg) {
+    const groups = [['1翻', (y) => !y.ym && y.closed === 1], ['2翻', (y) => !y.ym && y.closed === 2], ['3翻', (y) => !y.ym && y.closed === 3], ['6翻', (y) => !y.ym && y.closed === 6], ['役満', (y) => y.ym]];
+    const overlay = openSheet(
+      '<div class="sheet-header"><span></span><h2>役を選ぶ</h2><button data-close class="iconbtn">×</button></div>' +
+      '<div class="sheet-body" id="ykm-body"></div>' +
+      '<div style="padding:10px 14px 14px;"><button class="btn btn-primary btn-block" data-close2>決定</button></div>',
+      { full: true, rotateDeg: rotateDeg || 0 }
+    );
+    const body = overlay.querySelector('#ykm-body');
+    const draw = () => {
+      body.innerHTML = groups
+        .map(([label, f]) =>
+          '<div class="section-title">' + label + '</div><div class="chips">' +
+          yaku.LIST.filter(f).map((y) => {
+            const off = st.open && yaku.isMenzenOnly(y.id);
+            return '<button class="chip' + (st.yaku.includes(y.id) ? ' selected' : '') + '" data-ykm="' + y.id + '"' + (off ? ' disabled style="opacity:.3;"' : '') + '>' + y.name + (y.ym || y.open === y.closed ? '' : y.open ? '<small>(鳴き' + y.open + ')</small>' : '<small>(門前)</small>') + '</button>';
+          }).join('') + '</div>'
+        )
+        .join('');
+      body.querySelectorAll('[data-ykm]').forEach((b) => b.addEventListener('click', () => {
+        if (b.disabled) return;
+        toggleYaku(st, b.dataset.ykm);
+        draw();
+      }));
+    };
+    const done = () => { closeOverlay(overlay); onDone(); };
+    overlay.querySelector('[data-close]').onclick = done;
+    overlay.querySelector('[data-close2]').onclick = done;
+    draw();
+  }
+  // 音声で役入力(オプション。Web Speech API の音声認識)
+  function startYakuVoice(btn, st, ctx, onDone) {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      toast('この端末・ブラウザでは音声認識が使えません');
+      return;
+    }
+    try { voice.cancel(); } catch (e) {}
+    const rec = new SR();
+    rec.lang = 'ja-JP';
+    rec.interimResults = false;
+    rec.maxAlternatives = 5;
+    btn.textContent = '🎤 聞き取り中…';
+    btn.classList.add('selected');
+    let got = false;
+    rec.onresult = (e) => {
+      got = true;
+      const alts = Array.from(e.results[0]).map((a) => a.transcript);
+      // 役・ドラを一番多く読み取れた候補を採用
+      let best = null;
+      alts.forEach((t) => {
+        const p = yaku.parseSpeech(t);
+        const score = p.yaku.length * 2 + Object.keys(p.dora).length * 2 - p.unknown.length * 0.1;
+        if (!best || score > best.score) best = { t, p, score };
+      });
+      if (!best || (!best.p.yaku.length && !Object.keys(best.p.dora).length)) {
+        toast('役を聞き取れませんでした: ' + (alts[0] || ''));
+        onDone();
+        return;
+      }
+      best.p.yaku.forEach((id) => {
+        if (st.open && yaku.isMenzenOnly(id)) return;
+        if (!st.yaku.includes(id)) toggleYaku(st, id);
+      });
+      Object.keys(best.p.dora).forEach((k) => { st.dora[k] = best.p.dora[k]; });
+      toast('「' + best.t + '」→ ' + (yaku.summary({ yaku: best.p.yaku, dora: best.p.dora }) || '—'));
+      onDone();
+    };
+    rec.onerror = (e) => {
+      got = true;
+      toast(e.error === 'not-allowed' ? 'マイクの使用が許可されていません' : e.error === 'network' ? '音声認識にはネット接続が必要です' : '音声認識エラー: ' + (e.error || ''));
+      onDone();
+    };
+    rec.onend = () => { if (!got) onDone(); };
+    try { rec.start(); } catch (e) { toast('音声認識を開始できませんでした'); onDone(); }
+  }
+  // 和了者オブジェクトに役を付ける(役もドラも無ければ何も付けない)
+  function attachYaku(w, st) {
+    if (!st) return w;
+    const dora = {};
+    yaku.DORA_KEYS.forEach((k) => { if (st.dora[k]) dora[k] = st.dora[k]; });
+    if (st.yaku.length) w.yaku = st.yaku.slice();
+    if (Object.keys(dora).length) w.dora = dora;
+    if (st.open && (st.yaku.length || Object.keys(dora).length)) w.open = true;
+    return w;
+  }
+  // 局履歴から役を後で付ける/直す
+  function openYakuEditor(game, evIdx, wIdx, onSaved) {
+    const ev = game.events[evIdx];
+    const w = ev.winners[wIdx];
+    let s = engine.initialState(game);
+    for (let i = 0; i < evIdx; i++) s = engine.applyEvent(s, game, game.events[i]);
+    const ctx = { playerId: game.seats[w.seat].playerId, riichi: !!s.riichi[w.seat], method: ev.method, mode: game.mode };
+    const st = newYakuState(ctx, w.yaku || w.dora ? w : null);
+    const scoreTxt = w.directPoints != null ? w.directPoints + '点' : w.han + '翻' + (w.han < 5 ? w.fu + '符' : '');
+    const overlay = openSheet(
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>役の記録</h2><span></span></div>' +
+      '<div class="sheet-body"><div class="hint" style="padding:10px 20px 0;">' + ev.kyoku + ' ' + playerName(game.seats[w.seat].playerId) + ' ' + (ev.method === 'ron' ? 'ロン' : 'ツモ') + ' ' + scoreTxt + '</div>' +
+      '<div class="card" style="margin-top:8px;"><div id="yk-box"></div></div>' +
+      '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-save>保存</button>' +
+      '<button class="btn btn-ghost btn-block" data-clear style="margin-top:8px;">役の記録を消す</button></div></div>',
+      { full: true }
+    );
+    const box = overlay.querySelector('#yk-box');
+    box.innerHTML = yakuPickerHtml(st, ctx);
+    bindYakuPicker(box, st, ctx, null, 0);
+    const save = (clear) => {
+      const nw = Object.assign({}, w);
+      delete nw.yaku; delete nw.dora; delete nw.open;
+      if (!clear) attachYaku(nw, st);
+      const winners = ev.winners.slice();
+      winners[wIdx] = nw;
+      game.events = game.events.slice();
+      game.events[evIdx] = Object.assign({}, ev, { winners });
+      closeOverlay(overlay);
+      onSaved();
+    };
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    overlay.querySelector('[data-save]').onclick = () => save(false);
+    overlay.querySelector('[data-clear]').onclick = () => save(true);
+  }
+  // 履歴の1行(和了なら役の行と編集ボタンを付ける)
+  function historyItemHtml(game, ev, idx, seatNames, editable) {
+    let extra = '';
+    if (ev.type === 'WIN') {
+      extra = ev.winners.map((w, k) => {
+        const sm = yaku.summary(w);
+        return '<div class="hist-yaku">' + (ev.winners.length > 1 ? seatNames[w.seat] + ': ' : '') + (sm ? '役: ' + sm : '<span style="color:var(--sub);">役の記録なし</span>') +
+          (editable ? ' <button class="linkbtn" data-yk-edit="' + idx + ':' + k + '">' + (sm ? '編集' : '役を付ける') + '</button>' : '') + '</div>';
+      }).join('');
+    }
+    return '<div class="history-item"><span>' + engine.eventDescription(game, ev, seatNames) + extra + '</span><span class="l">' + ev.kyoku + ' ' + ev.honba + '本場</span></div>';
+  }
+  function bindHistoryYakuEdit(root, game, onSaved) {
+    root.querySelectorAll('[data-yk-edit]').forEach((b) => b.addEventListener('click', () => {
+      const [i, k] = b.dataset.ykEdit.split(':').map(Number);
+      openYakuEditor(game, i, k, onSaved);
+    }));
+  }
+
   // ---- 和了入力 (6.3) ----
   function openWinActionSheet(seat) {
     const overlay = openSheet(
@@ -3824,8 +4336,15 @@ const ui = (function () {
   }
 
   function openWinScoreSheet(seat, method, loserSeat, onCommit, rotateSeat) {
-    const isDealer = engine.deriveState(S.game).dealerIdx === seat;
+    const preSt = engine.deriveState(S.game);
+    const isDealer = preSt.dealerIdx === seat;
     const role = isDealer ? 'dealer' : 'child';
+    // v2.3: 役の選択状態(清算確認から戻ったときは前回の選択を復元)
+    const ykCtx = { playerId: S.game.seats[seat].playerId, riichi: !!preSt.riichi[seat], method, mode: S.game.mode };
+    const draftKey = S.game.id + ':' + S.game.events.length + ':' + seat + ':' + method;
+    if (!S.yakuDraft || S.yakuDraft.key !== draftKey) S.yakuDraft = { key: draftKey, st: newYakuState(ykCtx) };
+    const ykSt = S.yakuDraft.st;
+    const commit = (w) => onCommit(attachYaku(w, ykSt));
     const hanList = [1, 2, 3, 4];
     const limitList = [
       { label: '満貫', han: 5 },
@@ -3867,6 +4386,8 @@ const ui = (function () {
       '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>和了入力</h2><span></span></div>' +
       '<div class="sheet-body">' +
       '<div class="win-summary"><div class="win-summary-head"><div style="font-weight:700;">' + playerName(S.game.seats[seat].playerId) + ' ' + badge + (loserSeat != null ? ' ← ' + playerName(S.game.seats[loserSeat].playerId) : '') + '</div></div></div>' +
+      '<div class="section-title">役(任意)</div>' +
+      '<div class="card"><div id="yk-box">' + yakuPickerHtml(ykSt, ykCtx) + '</div></div>' +
       '<div class="section-title">点数</div>' +
       '<div class="card">' + hanRowsHtml + limitRowsHtml + directRowHtml + '</div>' +
       '</div>',
@@ -3879,24 +4400,40 @@ const ui = (function () {
         body.style.display = body.style.display === 'none' ? 'block' : 'none';
       })
     );
+    // v2.3: 役の合計翻数に当たる行を開いて強調する
+    const suggest = () => {
+      const total = yaku.totalHan(ykSt.yaku, ykSt.open, ykSt.dora);
+      overlay.querySelectorAll('.suggest').forEach((e) => e.classList.remove('suggest'));
+      if (!(ykSt.yaku.length || yaku.doraTotal(ykSt.dora)) || total <= 0) return;
+      if (total <= 4) {
+        hanList.forEach((h) => { overlay.querySelector('#h' + h).style.display = h === total ? 'block' : 'none'; });
+        overlay.querySelector('[data-toggle="h' + total + '"]').classList.add('suggest');
+      } else {
+        const tier = yaku.tierOf(total);
+        const row = overlay.querySelector('[data-limit="' + Math.min(tier, 39) + '"]');
+        if (row) row.classList.add('suggest');
+      }
+    };
+    bindYakuPicker(overlay.querySelector('#yk-box'), ykSt, ykCtx, suggest, rotateSeat != null ? rotationDegForSeat(S.game, rotateSeat) : 0);
+    suggest();
     overlay.querySelectorAll('.score-row[data-han]').forEach((row) =>
       row.addEventListener('click', () => {
         const han = +row.dataset.han,
           fu = +row.dataset.fu;
         closeOverlay(overlay);
-        onCommit({ seat, han, fu });
+        commit({ seat, han, fu });
       })
     );
     overlay.querySelectorAll('[data-limit]').forEach((row) =>
       row.addEventListener('click', () => {
         const han = +row.dataset.limit;
         closeOverlay(overlay);
-        onCommit({ seat, han, fu: 30 });
+        commit({ seat, han, fu: 30 });
       })
     );
     overlay.querySelector('[data-direct]').onclick = () => {
       closeOverlay(overlay);
-      openDirectPointsInput(seat, method, role, onCommit, rotateSeat != null ? rotationDegForSeat(S.game, rotateSeat) : 0);
+      openDirectPointsInput(seat, method, role, commit, rotateSeat != null ? rotationDegForSeat(S.game, rotateSeat) : 0);
     };
   }
 
@@ -4412,6 +4949,7 @@ const ui = (function () {
       '<div class="card">' +
       '<div class="list-row"><div class="label">音声読み上げ</div><div class="value"><button class="chip selected" data-toggle="voiceEnabled">' + (app.voiceEnabled ? 'ON' : 'OFF') + '</button></div></div>' +
       '<div class="list-row"><div class="label">入力画面の回転</div><div class="value"><button class="chip selected" data-toggle="rotateSheets">' + (app.rotateSheets ? 'ON' : 'OFF') + '</button></div></div>' +
+      '<div class="list-row"><div class="label">音声で役入力(試験的)</div><div class="value"><button class="chip selected" data-toggle="voiceYakuInput">' + (app.voiceYakuInput ? 'ON' : 'OFF') + '</button></div></div>' +
       '</div>'
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
@@ -4440,13 +4978,18 @@ const ui = (function () {
     function rowsHtml() {
       if (S.game.events.length === 0) return '<div class="empty-state"><div class="big">📜</div>履歴がありません</div>';
       return S.game.events
-        .map(
-          (ev, idx) =>
-            '<div class="history-item"><span>' + engine.eventDescription(S.game, ev, seatNames) + '</span><span class="l">' + ev.kyoku + ' ' + ev.honba + '本場</span></div>'
-        )
+        .map((ev, idx) => historyItemHtml(S.game, ev, idx, seatNames, true))
         .reverse()
         .join('');
     }
+    const refresh = () => {
+      overlay.querySelector('#hist-body').innerHTML = rowsHtml();
+      bindHistoryYakuEdit(overlay.querySelector('#hist-body'), S.game, () => {
+        saveActiveGame();
+        refresh();
+        toast('役を保存しました');
+      });
+    };
     const overlay = openSheet(
       '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>対局履歴</h2>' +
       '<button data-undo class="textbtn" style="color:var(--red);">取消</button></div>' +
@@ -4456,6 +4999,7 @@ const ui = (function () {
     overlay.querySelector('[data-close]').onclick = () => {
       closeOverlay(overlay);
     };
+    refresh();
     overlay.querySelector('[data-undo]').onclick = () => {
       if (S.game.events.length === 0) {
         toast('取り消せるイベントがありません');
@@ -4463,7 +5007,7 @@ const ui = (function () {
       }
       S.game.events.pop();
       saveActiveGame();
-      overlay.querySelector('#hist-body').innerHTML = rowsHtml();
+      refresh();
       toast('直前のイベントを取り消しました');
       render();
     };
@@ -4562,7 +5106,7 @@ const ui = (function () {
     }
     return (
       '<div class="card" style="margin-top:10px;">' +
-      game.events.map((ev) => '<div class="history-item"><span>' + engine.eventDescription(game, ev, seatNames) + '</span><span class="l">' + ev.kyoku + ' ' + ev.honba + '本場</span></div>').join('') +
+      game.events.map((ev, idx) => historyItemHtml(game, ev, idx, seatNames, true)).join('') +
       '</div>'
     );
   }
@@ -4814,6 +5358,16 @@ const ui = (function () {
   }
 
   function bindResultScreen(game, isPending) {
+    // v2.3: 履歴タブから役を後で付ける/直す
+    bindHistoryYakuEdit($app, game, () => {
+      if (!isPending) {
+        storage.saveGame(game);
+        sync.queueGameSave(game);
+        sync.flushQueue();
+      }
+      toast('役を保存しました');
+      render();
+    });
     $app.querySelectorAll('[data-subtab]').forEach((b) =>
       b.addEventListener('click', () => {
         S.resultSubtab = b.dataset.subtab;
@@ -4894,7 +5448,7 @@ const ui = (function () {
       ? '<span class="side"><button class="iconbtn" data-act="toggle-select">' + (S.selectMode ? '完了' : '選択') + '</button></span>'
       : '<span class="side"></span>';
     return (
-      topbar('戦績', '<span class="side"></span>', right) +
+      topbar('戦績', '<span class="side"><button class="textbtn" data-act="open-stats">📊集計</button></span>', right) +
       '<div class="seg"><button class="' + (view === 'list' ? 'active' : '') + '" data-view="list">対局一覧</button><button class="' + (view === 'players' ? 'active' : '') + '" data-view="players">プレイヤー</button><button class="' + (view === 'sessions' ? 'active' : '') + '" data-view="sessions">会</button></div>' +
       (view === 'list' ? recordsListHtml() : view === 'players' ? screenPlayersStatsInner() : sessionsListHtml()) +
       (view === 'list' && S.selectMode
@@ -4937,6 +5491,11 @@ const ui = (function () {
   }
 
   function bindRecordsScreen() {
+    const os = $app.querySelector('[data-act="open-stats"]');
+    if (os) os.onclick = () => {
+      S.statsBack = '#/records';
+      navigate('#/stats');
+    };
     $app.querySelectorAll('[data-view]').forEach((b) =>
       b.addEventListener('click', () => {
         S.recordsView = b.dataset.view;
@@ -5116,6 +5675,7 @@ const ui = (function () {
       '<div class="metric-cell"><div class="v">' + (sty.avgWinPoints == null ? '—' : sty.avgWinPoints.toLocaleString() + '点') + '</div><div class="l">平均打点</div></div>' +
       '<div class="metric-cell"><div class="v">' + sty.chombo + '</div><div class="l">チョンボ回数</div></div>' +
       '</div>' +
+      playerYakuHtml(games, playerId) +
       '<div class="section-title">pt推移</div>' +
       '<div class="card" style="padding:10px;">' + chart + '</div>' +
       '<div class="section-title">直対収支</div>' +
@@ -5127,8 +5687,20 @@ const ui = (function () {
       '<div style="height:24px;"></div>'
     );
   }
+  // v2.3: 個人のよく使う役(上位8)
+  function playerYakuHtml(games, playerId) {
+    const ys = stats.yakuStats(games, playerId);
+    if (!ys.recorded) return '';
+    const max = ys.list.length ? ys.list[0].count : 1;
+    return '<div class="section-title">よく和了る役(役の記録 ' + ys.recorded + '/' + ys.wins + '和了)</div><div class="card">' +
+      ys.list.slice(0, 8).map((y) => '<div class="yk-stat"><span class="yk-n">' + yaku.name(y.id) + '</span><span class="yk-bar"><i style="width:' + Math.round((y.count / max) * 100) + '%"></i></span><span class="yk-c">' + y.count + '回 ・ ' + (y.rate * 100).toFixed(0) + '%</span></div>').join('') + '</div>';
+  }
   function bindPlayerDetailScreen(playerId) {
-    $app.querySelector('[data-act="back"]').onclick = () => navigate('#/records');
+    $app.querySelector('[data-act="back"]').onclick = () => {
+      const to = S.playerBack || '#/records';
+      S.playerBack = null;
+      navigate(to);
+    };
     $app.querySelectorAll('[data-pfmode]').forEach((b) =>
       b.addEventListener('click', () => {
         S.playerStatsFilter.mode = b.dataset.pfmode;
@@ -5141,6 +5713,138 @@ const ui = (function () {
         render();
       })
     );
+  }
+
+  // =================================================================
+  // v2.3(F-18): 集計画面 (#/stats) 全体ランキング / 役 / 記録
+  // =================================================================
+  const RANK_METRICS = [
+    // [key, ラベル, 小さい方が上位か, 表示]
+    ['sumPt', '合計pt', false, (v) => fmtPt(v)],
+    ['avgPt', '平均pt', false, (v) => fmtPt(v)],
+    ['avgRank', '平均順位', true, (v) => v.toFixed(2) + '位'],
+    ['topRate', 'トップ率', false, (v) => (v * 100).toFixed(1) + '%'],
+    ['rentaiRate', '連対率', false, (v) => (v * 100).toFixed(1) + '%'],
+    ['lastAvoidRate', 'ラス回避率', false, (v) => (v * 100).toFixed(1) + '%'],
+    ['sumYen', '収支', false, (v) => (v > 0 ? '+' : '') + v.toLocaleString() + '円'],
+    ['winRate', '和了率', false, (v) => (v * 100).toFixed(1) + '%'],
+    ['dealRate', '放銃率', true, (v) => (v * 100).toFixed(1) + '%'],
+    ['riichiRate', 'リーチ率', false, (v) => (v * 100).toFixed(1) + '%'],
+    ['avgWinPoints', '平均打点', false, (v) => v.toLocaleString() + '点'],
+    ['maxWin', '最高打点', false, (v) => v.toLocaleString() + '点'],
+  ];
+  function fmtMD(ts) {
+    const d = new Date(ts);
+    return (d.getMonth() + 1) + '/' + d.getDate();
+  }
+  const STATS_PERIODS2 = [['all', '全期間'], ['year', '今年'], ['month', '今月'], ['30d', '直近30日']];
+  function statsGames() {
+    const f = S.statsFilter;
+    let range = periodRange(f.period);
+    if (f.period === 'year') range = { from: new Date(new Date().getFullYear(), 0, 1).getTime() };
+    let games = stats.filterGames(storage.getGames(), f.mode, range);
+    if (f.session !== 'all') games = games.filter((g) => g.sessionId === f.session);
+    return games;
+  }
+  function screenStats() {
+    const f = S.statsFilter;
+    const games = statsGames();
+    const chips = (list, key, attr) => list.map(([v, l]) => '<button class="chip' + (f[key] === v ? ' selected' : '') + '" ' + attr + '="' + v + '">' + l + '</button>').join('');
+    const sessions = storage.getSessions().filter((x) => !x.deleted).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    const sessionSel =
+      '<select class="txt" data-st-session style="margin:0 14px;width:calc(100% - 28px);">' +
+      '<option value="all"' + (f.session === 'all' ? ' selected' : '') + '>すべての対局(会を問わない)</option>' +
+      sessions.map((x) => '<option value="' + x.id + '"' + (f.session === x.id ? ' selected' : '') + '>会: ' + x.name + '</option>').join('') +
+      '</select>';
+    const tab = f.tab;
+    let body = '';
+    if (!games.length) body = '<div class="empty-state"><div class="big">📊</div>条件に合う対局がありません</div>';
+    else if (tab === 'rank') body = statsRankHtml(games);
+    else if (tab === 'yaku') body = statsYakuHtml(games);
+    else body = statsRecordsHtml(games);
+    return (
+      topbar('集計', '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"></span>') +
+      '<div class="chips" style="padding-top:8px;">' + chips(STATS_PERIODS2, 'period', 'data-st-period') + '</div>' +
+      '<div class="chips" style="padding-top:0;">' + chips([['all', '全モード'], ['yonma', '4人麻雀'], ['sanma', '3人麻雀'], ['yonin_sanma', '4人3麻']], 'mode', 'data-st-mode') + '</div>' +
+      sessionSel +
+      '<div class="hint" style="padding:6px 20px 0;">対象 ' + games.length + ' 対局</div>' +
+      '<div class="seg" style="margin-top:8px;">' + [['rank', 'ランキング'], ['yaku', '役'], ['records', '記録']].map(([v, l]) => '<button class="' + (tab === v ? 'active' : '') + '" data-st-tab="' + v + '">' + l + '</button>').join('') + '</div>' +
+      body +
+      '<div style="height:24px;"></div>'
+    );
+  }
+  function statsRankHtml(games) {
+    const f = S.statsFilter;
+    const m = RANK_METRICS.find((x) => x[0] === f.metric) || RANK_METRICS[0];
+    const [key, , asc, fmt] = m;
+    const rows = stats.ranking(games).filter((r) => r.count >= f.minGames);
+    const valued = rows.filter((r) => r[key] != null).sort((a, b) => (asc ? a[key] - b[key] : b[key] - a[key]) || b.count - a.count);
+    const nulls = rows.filter((r) => r[key] == null);
+    let rank = 0, prev = null;
+    const pct = (v) => (v == null ? '—' : (v * 100).toFixed(0) + '%');
+    const rowHtml = (r, i) => {
+      if (r[key] == null) rank = '—';
+      else if (prev === null || r[key] !== prev) { rank = i + 1; prev = r[key]; }
+      const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank;
+      return '<div class="rk-row" data-st-player="' + r.playerId + '">' +
+        '<span class="rk-no">' + medal + '</span>' +
+        '<span class="rk-name">' + playerName(r.playerId) + '<span class="rk-sub">' + r.count + '戦 ・ 平均' + r.avgRank.toFixed(2) + '位 ・ 和了' + pct(r.winRate) + ' ・ 放銃' + pct(r.dealRate) + '</span></span>' +
+        '<span class="rk-val' + (key === 'sumPt' || key === 'avgPt' || key === 'sumYen' ? (r[key] >= 0 ? ' pos' : ' neg') : '') + '">' + (r[key] == null ? '—' : fmt(r[key])) + '</span></div>';
+    };
+    return (
+      '<div class="chips rk-metrics">' + RANK_METRICS.map(([k, l]) => '<button class="chip' + (k === key ? ' selected' : '') + '" data-st-metric="' + k + '">' + l + '</button>').join('') + '</div>' +
+      '<div class="chips" style="padding-top:0;"><span style="font-size:12px;color:var(--sub);align-self:center;">対象:</span>' +
+      [1, 3, 5, 10].map((n) => '<button class="chip' + (f.minGames === n ? ' selected' : '') + '" data-st-min="' + n + '">' + (n === 1 ? '全員' : n + '戦以上') + '</button>').join('') + '</div>' +
+      '<div class="card">' + (valued.concat(nulls).map(rowHtml).join('') || '<div class="list-row"><div class="label" style="color:var(--sub);">該当するプレイヤーがいません</div></div>') + '</div>' +
+      (['winRate', 'dealRate', 'riichiRate', 'avgWinPoints', 'maxWin'].includes(key) ? '<div class="hint" style="padding:6px 20px;">※局ごとの記録がある対局(結果のみ記録を除く)から算出</div>' : '')
+    );
+  }
+  function statsYakuHtml(games) {
+    const f = S.statsFilter;
+    const ys = stats.yakuStats(games, f.yakuPlayer === 'all' ? null : f.yakuPlayer);
+    const ids = [];
+    games.forEach((g) => (g.result || []).forEach((r) => { if (!ids.includes(r.playerId)) ids.push(r.playerId); }));
+    const max = ys.list.length ? ys.list[0].count : 1;
+    return (
+      '<div class="chips">' + [['all', '全員']].concat(ids.map((id) => [id, playerName(id)])).map(([v, l]) => '<button class="chip' + (f.yakuPlayer === v ? ' selected' : '') + '" data-st-yp="' + v + '">' + l + '</button>').join('') + '</div>' +
+      '<div class="hint" style="padding:0 20px 6px;">役が記録された和了 ' + ys.recorded + ' / 全和了 ' + ys.wins + '(出現率は役が記録された和了に対する割合)</div>' +
+      (ys.recorded
+        ? '<div class="card">' + ys.list.map((y) => '<div class="yk-stat"><span class="yk-n">' + yaku.name(y.id) + '</span><span class="yk-bar"><i style="width:' + Math.round((y.count / max) * 100) + '%"></i></span><span class="yk-c">' + y.count + '回 ・ ' + (y.rate * 100).toFixed(0) + '%</span></div>').join('') + '</div>' +
+          '<div class="section-title">ドラ(和了1回あたり)</div><div class="metric-grid">' +
+          yaku.DORA_KEYS.map((k) => '<div class="metric-cell"><div class="v">' + (ys.dora[k] / ys.recorded).toFixed(2) + '</div><div class="l">' + yaku.DORA_LABEL[k] + '(合計' + ys.dora[k] + ')</div></div>').join('') + '</div>'
+        : '<div class="empty-state"><div class="big">🀄</div>役の記録がまだありません<br><span style="font-size:12px;">和了入力の「役」で記録できます</span></div>')
+    );
+  }
+  function statsRecordsHtml(games) {
+    const rc = stats.records(games);
+    const winLine = (w) => '<div class="rival-row"><span>' + playerName(w.playerId) + '<span style="color:var(--sub);"> ・ ' + fmtMD(w.at || w.game.startedAt) + ' ' + (w.kyoku || '') + '</span>' +
+      (w.yaku.length ? '<div class="hist-yaku">' + yaku.summary(w) + '</div>' : '') + '</span><span><b>' + w.points.toLocaleString() + '点</b> <span style="color:var(--sub);">' + (w.method === 'ron' ? 'ロン' : 'ツモ') + '</span></span></div>';
+    return (
+      '<div class="section-title">最高打点</div><div class="card">' + (rc.topWins.map(winLine).join('') || '<div class="list-row"><div class="label" style="color:var(--sub);">和了の記録がありません</div></div>') + '</div>' +
+      '<div class="section-title">役満</div><div class="card">' + (rc.yakuman.map(winLine).join('') || '<div class="list-row"><div class="label" style="color:var(--sub);">まだありません</div></div>') + '</div>' +
+      '<div class="section-title">1対局の最高pt</div><div class="card">' +
+      rc.topGames.map((x) => '<div class="rival-row" data-open-game="' + x.game.id + '"><span>' + playerName(x.playerId) + '<span style="color:var(--sub);"> ・ ' + fmtMD(x.game.endedAt || x.game.startedAt) + '</span></span><span><b>' + fmtPt(x.totalPt) + '</b></span></div>').join('') + '</div>'
+    );
+  }
+  function bindStatsScreen() {
+    const f = S.statsFilter;
+    const on = (sel, fn) => $app.querySelectorAll(sel).forEach((b) => b.addEventListener('click', () => { fn(b); render(); }));
+    $app.querySelector('[data-act="back"]').onclick = () => navigate(S.statsBack || '#/records');
+    on('[data-st-period]', (b) => { f.period = b.dataset.stPeriod; });
+    on('[data-st-mode]', (b) => { f.mode = b.dataset.stMode; });
+    on('[data-st-tab]', (b) => { f.tab = b.dataset.stTab; });
+    on('[data-st-metric]', (b) => { f.metric = b.dataset.stMetric; });
+    on('[data-st-min]', (b) => { f.minGames = +b.dataset.stMin; });
+    on('[data-st-yp]', (b) => { f.yakuPlayer = b.dataset.stYp; });
+    const sel = $app.querySelector('[data-st-session]');
+    if (sel) sel.onchange = () => { f.session = sel.value; render(); };
+    $app.querySelectorAll('[data-st-player]').forEach((b) => b.addEventListener('click', () => {
+      S.playerBack = '#/stats';
+      navigate('#/players-stats/' + encodeURIComponent(b.dataset.stPlayer));
+    }));
+    $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
+    const m = $app.querySelector('.rk-metrics .selected');
+    if (m) m.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
 
   // =================================================================
@@ -5536,6 +6240,7 @@ const ui = (function () {
       '<div class="section-title">アプリ</div><div class="card">' +
       '<div class="list-row"><div class="label">音声読み上げ</div><div class="value"><button class="chip selected" data-toggle="voiceEnabled">' + (appSettings().voiceEnabled ? 'ON' : 'OFF') + '</button></div></div>' +
       '<div class="list-row"><div class="label">入力画面の回転</div><div class="value"><button class="chip selected" data-toggle="rotateSheets">' + (appSettings().rotateSheets ? 'ON' : 'OFF') + '</button></div></div>' +
+      '<div class="list-row"><div class="label">音声で役入力(試験的)<div style="font-size:12px;color:var(--sub);font-weight:400;">和了入力に🎤ボタンを表示。ネット接続が必要</div></div><div class="value"><button class="chip selected" data-toggle="voiceYakuInput">' + (appSettings().voiceYakuInput ? 'ON' : 'OFF') + '</button></div></div>' +
       '<div class="list-row"><div class="label">言語</div><div class="value">日本語</div></div>' +
       '<div class="list-row"><div class="label">バージョン</div><div class="value">v' + APP_VERSION + '</div></div>' +
       '<div class="list-row"><div class="label">仕様書バージョン</div><div class="value">v' + SPEC_VERSION + '(' + BUILD_DATE + ')</div></div>' +
@@ -5553,7 +6258,10 @@ const ui = (function () {
 
   function bindMiscScreen() {
     const q = (s) => $app.querySelector(s);
-    q('[data-act="aggregate"]').onclick = () => toast('集計画面は今後のアップデートで追加予定です');
+    q('[data-act="aggregate"]').onclick = () => {
+      S.statsBack = '#/misc';
+      navigate('#/stats');
+    };
     q('[data-act="import"]').onclick = () => importJsonFlow();
     q('[data-act="export"]').onclick = () => openShareActionSheet(storage.getGames().filter((g) => g.status === 'finished' && !g.deleted));
     q('[data-act="share-history"]').onclick = () => openShareHistoryModal();
@@ -6795,6 +7503,42 @@ const selftest = (function () {
         checkBool('TC-15-7 元の対局は変更しない', g.seats[0].playerId === 'p0' && g.events[0].seat === 2 && before.points[0] === engine.deriveState(g).points[0]);
         const id = engine.remapSeats(g, [0, 1, 2, 3]);
         checkBool('TC-15-8 同じ席順なら結果は同じ', engine.deriveState(id).points.join(',') === before.points.join(','));
+      }
+
+      // TC-16 (v2.3 F-37 役の記録 / F-18 集計)
+      {
+        check('TC-16-1 役+ドラの合計 リーチ・ツモ・タンヤオ・ドラ2・赤1=6翻', yaku.totalHan(['riichi', 'tsumo', 'tanyao'], false, { dora: 2, aka: 1 }), 6);
+        check('TC-16-2 鳴きは食い下がり 混一色+対々和(鳴き)=4翻', yaku.totalHan(['honitsu', 'toitoi'], true, {}), 4);
+        check('TC-16-3 役満はドラを数えない', yaku.totalHan(['kokushi'], false, { dora: 3 }), 13);
+        check('TC-16-4 段階 7翻=跳満(6)', yaku.tierOf(7), 6);
+        const v = yaku.parseSpeech('立直一発ツモ平和ドラドラ裏1');
+        checkBool('TC-16-5 音声: 役', v.yaku.join(',') === 'riichi,ippatsu,tsumo,pinfu');
+        checkBool('TC-16-6 音声: ドラドラ=2・裏1', v.dora.dora === 2 && v.dora.ura === 1);
+        const v2 = yaku.parseSpeech('ハク ドラ 3 赤ドラ1');
+        checkBool('TC-16-7 音声: 赤ドラはドラと別に数える', v2.yaku.join(',') === 'haku' && v2.dora.dora === 3 && v2.dora.aka === 1);
+        checkBool('TC-16-8 ダブリーはリーチを含まない', yaku.parseSpeech('ダブリー').yaku.join(',') === 'dbl_riichi');
+        check('TC-16-9 表示', yaku.summary({ yaku: ['riichi', 'pinfu'], dora: { dora: 1, ura: 2 } }) === 'リーチ・平和・ドラ1・裏2' ? 1 : 0, 1);
+        // 集計
+        const mk = (pids, evs, pts) => {
+          const g = mkGame('yonma', {}, evs);
+          g.seats = pids.map((pid, i) => ({ playerId: pid, wind: 'ESWN'[i] }));
+          g.status = 'finished';
+          g.result = pts.map((pt, i) => ({ seat: i, playerId: pids[i], totalPt: pt, rank: [...pts].sort((a, b) => b - a).indexOf(pt) + 1, yen: 0 }));
+          return g;
+        };
+        const g1 = mk(['a', 'b', 'c', 'd'], [{ type: 'WIN', winners: [{ seat: 1, han: 3, fu: 30, yaku: ['riichi', 'tanyao'], dora: { dora: 1 } }], method: 'ron', loserSeat: 0 }], [-20, 40, -5, -15]);
+        const g2 = mk(['a', 'b', 'c', 'e'], [{ type: 'WIN', winners: [{ seat: 0, han: 13, fu: 30, yaku: ['kokushi'] }], method: 'tsumo' }], [60, -20, -20, -20]);
+        const rk = stats.ranking([g1, g2]);
+        const ra = rk.find((r) => r.playerId === 'a');
+        check('TC-16-10 合計pt', ra.sumPt, 40);
+        check('TC-16-11 対局数', ra.count, 2);
+        check('TC-16-12 トップ率', ra.topRate, 0.5);
+        check('TC-16-13 放銃率(2局中1回)', ra.dealRate, 0.5);
+        check('TC-16-14 最高打点(親の役満ツモ)', ra.maxWin, 48000);
+        const ys = stats.yakuStats([g1, g2]);
+        check('TC-16-15 役の記録がある和了', ys.recorded, 2);
+        check('TC-16-16 リーチ1回', ys.list.find((y) => y.id === 'riichi').count, 1);
+        check('TC-16-17 役満の記録', stats.records([g1, g2]).yakuman.length, 1);
       }
     }
 
