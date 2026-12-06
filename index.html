@@ -258,6 +258,9 @@ input,select{font-family:inherit;}
 .score-row .fu{font-size:14.5px;}
 .score-row .pts{font-size:14.5px;font-weight:700;color:var(--accent);}
 .score-row:active{background:#f5f5f7;}
+.score-row.off,.direct-row.off,.accordion-head.off{opacity:.3;pointer-events:none;}
+.score-row.off .pts,.direct-row.off .pts{color:var(--sub);}
+.yk-note{padding:8px 14px;font-size:12.5px;font-weight:700;color:var(--accent);border-bottom:1px solid var(--line);}
 .yk-top{display:flex;align-items:center;gap:8px;padding:10px 14px 0;flex-wrap:wrap;}
 .yk-top .yk-total{margin-left:auto;font-weight:800;color:var(--accent);font-size:14px;}
 .chip small{font-size:10px;font-weight:400;margin-left:2px;}
@@ -411,7 +414,7 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 const SPEC_VERSION = '2.3';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -2051,6 +2054,26 @@ const yaku = (function () {
     if (han <= 12) return 11;
     return Math.floor(han / 13) * 13;
   }
+  // v2.3.1: 選んだ役から点数の選択肢を絞る
+  //   fu: 選べる符(null=制限なし) / minHan: これ未満の翻は不可 / ym: 役満の数 / note: 説明
+  //   平和ツモ=20符・平和ロン=30符・七対子=25符。それ以外の役があるときは20符・25符は不可
+  function scoreConstraint(ids, method, isOpen, dora) {
+    const list = (ids || []).filter((id) => BY_ID[id]);
+    const ym = list.filter((id) => BY_ID[id].ym).length;
+    const has = list.length > 0 || doraTotal(dora) > 0;
+    const res = { fu: null, minHan: has ? totalHan(list, isOpen, dora) : 0, ym, note: '' };
+    if (ym) { res.note = '役満'; return res; }
+    if (list.includes('chiitoi')) { res.fu = [25]; res.note = '七対子は25符固定'; }
+    else if (list.includes('pinfu') && !isOpen) {
+      if (method === 'tsumo') { res.fu = [20]; res.note = '平和ツモは20符固定'; }
+      else { res.fu = [30]; res.note = '平和ロンは30符固定'; }
+    } else if (list.some((id) => !['riichi', 'dbl_riichi', 'tsumo'].includes(id))) {
+      // 自動で付くリーチ・ツモだけのときは役を記録していない可能性があるので制限しない
+      res.fu = [30, 40, 50, 60, 70, 80, 90, 100, 110];
+      res.note = '20符は平和ツモ、25符は七対子のときだけ';
+    }
+    return res;
+  }
   // 和了者 w({yaku, dora, open}) の表示文字列 例「リーチ・ツモ・ドラ1・赤1」
   function summary(w) {
     if (!w) return '';
@@ -2114,7 +2137,7 @@ const yaku = (function () {
     return { yaku: ids, dora, unknown: rest };
   }
 
-  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, summary, normalize, parseSpeech };
+  return { LIST, BY_ID, DEFAULT_ORDER, DORA_KEYS, DORA_LABEL, name, hanOf, isMenzenOnly, doraTotal, totalHan, tierOf, scoreConstraint, summary, normalize, parseSpeech };
 })();
 
 // ==== voice ==== 音声読み上げ(F-36。6.16。Web Speech API。非対応環境は無音でスキップ)
@@ -4404,25 +4427,51 @@ const ui = (function () {
       '<div class="section-title">役(任意)</div>' +
       '<div class="card"><div id="yk-box">' + yakuPickerHtml(ykSt, ykCtx) + '</div></div>' +
       '<div class="section-title">点数</div>' +
-      '<div class="card">' + hanRowsHtml + limitRowsHtml + directRowHtml + '</div>' +
+      '<div class="card"><div class="yk-note" id="yk-note" style="display:none;"></div>' + hanRowsHtml + limitRowsHtml + directRowHtml + '</div>' +
       '</div>',
       { full: true, rotateDeg: rotateSeat != null ? rotationDegForSeat(S.game, rotateSeat) : 0 }
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
     overlay.querySelectorAll('[data-toggle]').forEach((h) =>
       h.addEventListener('click', () => {
+        if (h.classList.contains('off')) return;
         const body = overlay.querySelector('#' + h.dataset.toggle);
         body.style.display = body.style.display === 'none' ? 'block' : 'none';
       })
     );
     // v2.3: 役の合計翻数に当たる行を開いて強調する
+    // v2.3.1: 役から決まらない符・翻はグレーアウトして選べなくする(平和ツモ20符・平和ロン30符・七対子25符など)
     const suggest = () => {
-      const total = yaku.totalHan(ykSt.yaku, ykSt.open, ykSt.dora);
+      const c = yaku.scoreConstraint(ykSt.yaku, method, ykSt.open, ykSt.dora);
+      const total = c.minHan;
       overlay.querySelectorAll('.suggest').forEach((e) => e.classList.remove('suggest'));
+      const note = overlay.querySelector('#yk-note');
+      const noteText = c.ym ? '役満' + (c.ym > 1 ? '×' + c.ym : '') + 'のため役満以外は選べません'
+        : c.fu && c.fu.length === 1 && total <= 4 ? c.note
+        : total > 4 ? total + '翻(' + ({ 5: '満貫', 6: '跳満', 8: '倍満', 11: '三倍満' }[yaku.tierOf(total)] || '') + ')未満は選べません'
+        : c.note;
+      note.textContent = noteText ? '🔒 ' + noteText + '(役・ドラを外すと解除)' : '';
+      note.style.display = noteText ? 'block' : 'none';
+      hanList.forEach((h) => {
+        let any = false;
+        overlay.querySelectorAll('.score-row[data-han="' + h + '"]').forEach((row) => {
+          const off = !!c.ym || h < total || (c.fu && !c.fu.includes(+row.dataset.fu));
+          row.classList.toggle('off', off);
+          if (!off) any = true;
+        });
+        overlay.querySelector('[data-toggle="h' + h + '"]').classList.toggle('off', !any);
+        if (!any) overlay.querySelector('#h' + h).style.display = 'none';
+      });
+      const minTier = c.ym ? c.ym * 13 : total > 4 ? yaku.tierOf(total) : 0;
+      overlay.querySelectorAll('[data-limit]').forEach((row) => row.classList.toggle('off', +row.dataset.limit < minTier));
       if (!(ykSt.yaku.length || yaku.doraTotal(ykSt.dora)) || total <= 0) return;
       if (total <= 4) {
         hanList.forEach((h) => { overlay.querySelector('#h' + h).style.display = h === total ? 'block' : 'none'; });
         overlay.querySelector('[data-toggle="h' + total + '"]').classList.add('suggest');
+        if (c.fu && c.fu.length === 1) {
+          const fr = overlay.querySelector('.score-row[data-han="' + total + '"][data-fu="' + c.fu[0] + '"]');
+          if (fr) fr.classList.add('suggest');
+        }
       } else {
         const tier = yaku.tierOf(total);
         const row = overlay.querySelector('[data-limit="' + Math.min(tier, 39) + '"]');
@@ -4433,6 +4482,7 @@ const ui = (function () {
     suggest();
     overlay.querySelectorAll('.score-row[data-han]').forEach((row) =>
       row.addEventListener('click', () => {
+        if (row.classList.contains('off')) return;
         const han = +row.dataset.han,
           fu = +row.dataset.fu;
         closeOverlay(overlay);
@@ -4441,6 +4491,7 @@ const ui = (function () {
     );
     overlay.querySelectorAll('[data-limit]').forEach((row) =>
       row.addEventListener('click', () => {
+        if (row.classList.contains('off')) return;
         const han = +row.dataset.limit;
         closeOverlay(overlay);
         commit({ seat, han, fu: 30 });
@@ -7533,6 +7584,16 @@ const selftest = (function () {
         checkBool('TC-16-7 音声: 赤ドラはドラと別に数える', v2.yaku.join(',') === 'haku' && v2.dora.dora === 3 && v2.dora.aka === 1);
         checkBool('TC-16-8 ダブリーはリーチを含まない', yaku.parseSpeech('ダブリー').yaku.join(',') === 'dbl_riichi');
         check('TC-16-9 表示', yaku.summary({ yaku: ['riichi', 'pinfu'], dora: { dora: 1, ura: 2 } }) === 'リーチ・平和・ドラ1・裏2' ? 1 : 0, 1);
+        // v2.3.1: 役による符・翻の制限
+        const sc = yaku.scoreConstraint;
+        checkBool('TC-16-10 平和ツモ=20符', JSON.stringify(sc(['riichi', 'pinfu', 'tsumo'], 'tsumo', false, {}).fu) === '[20]');
+        checkBool('TC-16-11 平和ロン=30符', JSON.stringify(sc(['pinfu'], 'ron', false, {}).fu) === '[30]');
+        checkBool('TC-16-12 七対子=25符', JSON.stringify(sc(['chiitoi'], 'ron', false, {}).fu) === '[25]');
+        checkBool('TC-16-13 他の役は20/25符不可', (() => { const f = sc(['tanyao'], 'ron', true, {}).fu; return !f.includes(20) && !f.includes(25) && f.includes(30); })());
+        checkBool('TC-16-14 役なし(ドラのみ)は符制限なし', sc([], 'ron', false, { dora: 2 }).fu === null && sc([], 'ron', false, { dora: 2 }).minHan === 2);
+        checkBool('TC-16-14b リーチ・ツモのみは符制限なし', sc(['riichi', 'tsumo'], 'tsumo', false, {}).fu === null);
+        checkBool('TC-16-15 翻の下限', sc(['riichi', 'pinfu', 'tsumo'], 'tsumo', false, { dora: 1 }).minHan === 4);
+        checkBool('TC-16-16 役満', sc(['kokushi'], 'ron', false, {}).ym === 1 && sc([], 'ron', false, {}).minHan === 0);
         // 集計
         const mk = (pids, evs, pts) => {
           const g = mkGame('yonma', {}, evs);
