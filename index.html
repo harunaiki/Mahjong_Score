@@ -113,6 +113,28 @@ input,select{font-family:inherit;}
 .tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
 .chip.ng{opacity:.3;}
+.yk-ph{position:relative;display:inline-block;width:46px;height:34px;}
+.yk-ph img{width:46px;height:34px;object-fit:cover;border-radius:8px;border:2px solid var(--accent);display:block;background:#eef0f4;}
+.yk-ph-x{position:absolute;top:-7px;right:-7px;width:20px;height:20px;border-radius:50%;background:#333;color:#fff;font-size:12px;line-height:18px;padding:0;}
+img.ph-loading{background:#eef0f4;}
+img.ph-missing{background:#eef0f4;opacity:.5;}
+.pv-overlay .sheet{background:#000;}
+.pv{display:flex;flex-direction:column;height:100%;background:#000;color:#fff;}
+.pv-head,.pv-foot{display:flex;align-items:center;gap:10px;padding:10px 12px;}
+.pv-foot{justify-content:center;flex-wrap:wrap;}
+.pv-title{font-size:13px;opacity:.85;}
+.pv-btn{background:rgba(255,255,255,.15);color:#fff;border-radius:16px;padding:7px 14px;font-size:13px;font-weight:700;text-decoration:none;}
+.pv-body{flex:1;overflow:auto;display:flex;align-items:center;justify-content:center;}
+.pv-body img{max-width:100%;max-height:100%;object-fit:contain;}
+.pv-body.zoom{display:block;}
+.pv-body.zoom img{max-width:none;max-height:none;width:250%;}
+.al-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;padding:6px 12px;}
+.al-tile{background:var(--card);border-radius:12px;overflow:hidden;cursor:pointer;}
+.al-tile img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block;background:#eef0f4;}
+.al-cap{display:flex;flex-direction:column;gap:1px;padding:6px 8px 8px;font-size:12px;}
+.al-cap span{color:var(--sub);font-size:11px;}
+.al-cap .al-yk{color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.hist-ph{width:40px;height:30px;object-fit:cover;border-radius:6px;vertical-align:middle;margin-left:6px;cursor:pointer;}
 .diff-overlay .diff-cond{display:block;width:100%;margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:700;}
 .cd-standings{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px 6px;}
 .cd-st{font-size:12px;background:#eef0f4;border-radius:10px;padding:4px 8px;}
@@ -176,7 +198,7 @@ input,select{font-family:inherit;}
 #game-screen{position:fixed;inset:0;background:var(--green-felt);
   background-image:radial-gradient(ellipse at center, var(--green-felt) 0%, var(--green-felt-dark) 100%);
   z-index:5;display:flex;align-items:center;justify-content:center;overflow:hidden;}
-.game-topinfo{position:absolute;top:calc(8px + var(--safe-top));left:0;right:0;display:flex;justify-content:center;z-index:6;}
+.game-topinfo{position:absolute;top:calc(8px + var(--safe-top));left:0;right:0;display:flex;justify-content:center;z-index:6;pointer-events:none;} /* v2.5: 左上の📜ボタンを覆って押せなかったのを修正 */
 .kyoku-badge{background:rgba(0,0,0,.35);color:#fff;padding:7px 16px;border-radius:20px;font-size:13px;font-weight:700;
   display:flex;gap:8px;align-items:center;letter-spacing:.5px;}
 .game-corner{position:absolute;top:calc(8px + var(--safe-top));display:flex;gap:8px;z-index:6;}
@@ -428,8 +450,8 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.4.1';
-const SPEC_VERSION = '2.4';
+const APP_VERSION = '2.5.0';
+const SPEC_VERSION = '2.5';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
@@ -1505,6 +1527,176 @@ const storage = (function () {
 })();
 
 // ==== sync(GAS) ==== Googleスプレッドシート連携(15章)
+// ==== photos ==== v2.5(F-39): 和了の写真(端末内は IndexedDB、Google Drive へは同期時に GAS 経由で保存)
+// 記録: { id:'ph_…', blob, mime, createdAt, gameId?, uploaded:boolean, fileId? }
+// 和了者 winners[].photo に写真ID(文字列)だけを持つ。画像本体は GameRecord / _raw には入れない。
+const photos = (function () {
+  'use strict';
+  const DB_NAME = 'mj-photos';
+  const STORE = 'photos';
+  const DELETE_KEY = 'mj.photoDeletes'; // Drive から消す予定の写真ID(同期時に送信)
+  let dbp = null;
+  function db() {
+    if (!dbp) {
+      dbp = new Promise((resolve, reject) => {
+        if (!window.indexedDB) { reject(new Error('IndexedDB が使えません')); return; }
+        const r = indexedDB.open(DB_NAME, 1);
+        r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(STORE)) r.result.createObjectStore(STORE, { keyPath: 'id' }); };
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      dbp.catch(() => { dbp = null; });
+    }
+    return dbp;
+  }
+  async function tx(mode, fn) {
+    const d = await db();
+    return new Promise((resolve, reject) => {
+      const t = d.transaction(STORE, mode);
+      let out;
+      const rq = fn(t.objectStore(STORE));
+      if (rq) rq.onsuccess = () => { out = rq.result; };
+      t.oncomplete = () => resolve(out);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    });
+  }
+  const put = (rec) => tx('readwrite', (st) => st.put(rec));
+  const get = (id) => tx('readonly', (st) => st.get(id));
+  const all = () => tx('readonly', (st) => st.getAll());
+  async function remove(id) {
+    const rec = await get(id).catch(() => null);
+    await tx('readwrite', (st) => st.delete(id)).catch(() => {});
+    revoke(id);
+    // Drive に送ってある(または送ったか分からない)写真は、次回同期で Drive からも消す
+    if (!rec || rec.uploaded) {
+      const q = storage.get(DELETE_KEY, []);
+      if (!q.includes(id)) { q.push(id); storage.set(DELETE_KEY, q); }
+    }
+  }
+  function newId() {
+    return 'ph_' + engine.uid();
+  }
+  function loadImg(file) {
+    return new Promise((resolve, reject) => {
+      const u = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => { resolve(img); setTimeout(() => URL.revokeObjectURL(u), 1000); };
+      img.onerror = () => { URL.revokeObjectURL(u); reject(new Error('画像を読み込めませんでした')); };
+      img.src = u;
+    });
+  }
+  // 長い辺を maxSide 以下に縮めて JPEG にする(向きは EXIF に従う)
+  async function resize(file, maxSide, quality) {
+    maxSide = maxSide || 1600;
+    let src;
+    try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch (e) { src = await loadImg(file); }
+    const w0 = src.width, h0 = src.height;
+    const k = Math.min(1, maxSide / Math.max(w0, h0));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w0 * k));
+    c.height = Math.max(1, Math.round(h0 * k));
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    if (src.close) src.close();
+    return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('画像の変換に失敗しました'))), 'image/jpeg', quality || 0.82));
+  }
+  // 選んだ/撮った画像を縮小して保存し、写真IDを返す
+  async function addFromFile(file, gameId) {
+    const blob = await resize(file);
+    const id = newId();
+    await put({ id, blob, mime: 'image/jpeg', createdAt: Date.now(), gameId: gameId || null, uploaded: false });
+    return id;
+  }
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+      fr.onerror = () => reject(fr.error);
+      fr.readAsDataURL(blob);
+    });
+  }
+  function base64ToBlob(b64, mime) {
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: mime || 'image/jpeg' });
+  }
+  // 表示用URL(端末に無ければ Drive から取得して端末に保存)。取得できなければ null
+  const urls = {};
+  const pending = {};
+  function revoke(id) {
+    if (urls[id]) { URL.revokeObjectURL(urls[id]); delete urls[id]; }
+  }
+  async function url(id) {
+    if (!id) return null;
+    if (urls[id]) return urls[id];
+    if (pending[id]) return pending[id];
+    pending[id] = (async () => {
+      let rec = await get(id).catch(() => null);
+      if (!rec && sync.isConfigured() && navigator.onLine) {
+        const res = await sync.getPhoto(id);
+        if (res && res.ok && res.data) {
+          rec = { id, blob: base64ToBlob(res.data, res.mime), mime: res.mime || 'image/jpeg', createdAt: Date.now(), uploaded: true, fileId: res.fileId || null };
+          await put(rec).catch(() => {});
+        }
+      }
+      if (!rec) return null;
+      urls[id] = URL.createObjectURL(rec.blob);
+      return urls[id];
+    })().finally(() => { delete pending[id]; });
+    return pending[id];
+  }
+  // ゲーム・対局中データから参照されている写真ID
+  function referencedIds() {
+    const ids = new Set();
+    const scan = (g) => (g && g.events || []).forEach((ev) => {
+      if (ev.type === 'WIN') ev.winners.forEach((w) => { if (w.photo) ids.add(w.photo); });
+    });
+    storage.getGames().forEach(scan);
+    scan(storage.getActiveGame());
+    return ids;
+  }
+  // 参照されていない未送信の写真(和了入力を取り消した等)を1日後に掃除する
+  async function gc() {
+    try {
+      const refs = referencedIds();
+      const list = await all();
+      const now = Date.now();
+      for (const r of list) {
+        if (!refs.has(r.id) && !r.uploaded && now - (r.createdAt || 0) > 86400000) await tx('readwrite', (st) => st.delete(r.id));
+      }
+    } catch (e) {}
+  }
+  // 同期: 参照されている未送信の写真を Drive へ。meta(id→説明) はスプレッドシートの「写真」シート用
+  async function uploadPending(metaFor) {
+    const refs = referencedIds();
+    const list = (await all().catch(() => [])).filter((r) => !r.uploaded && refs.has(r.id));
+    let sent = 0;
+    for (const r of list) {
+      const data = await blobToBase64(r.blob);
+      const res = await sync.uploadPhoto(Object.assign({ photoId: r.id, mime: r.mime || 'image/jpeg', data }, metaFor ? metaFor(r.id) : {}));
+      if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'unknown', sent, remaining: list.length - sent };
+      r.uploaded = true;
+      r.fileId = res.fileId || null;
+      await put(r);
+      sent++;
+    }
+    const dq = storage.get(DELETE_KEY, []);
+    while (dq.length) {
+      const res = await sync.deletePhoto(dq[0]);
+      if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'unknown', sent };
+      dq.shift();
+      storage.set(DELETE_KEY, dq);
+    }
+    return { ok: true, sent };
+  }
+  async function pendingCount() {
+    const refs = referencedIds();
+    return (await all().catch(() => [])).filter((r) => !r.uploaded && refs.has(r.id)).length;
+  }
+  return { put, get, all, remove, newId, resize, addFromFile, url, revoke, referencedIds, gc, uploadPending, pendingCount, blobToBase64, base64ToBlob };
+})();
+
 const sync = (function () {
   'use strict';
 
@@ -1591,6 +1783,51 @@ const sync = (function () {
   function upsertSessions(sessions) {
     return postAction('upsertSessions', { sessions });
   }
+  // v2.5(F-39): 写真
+  function uploadPhoto(body) {
+    return postAction('uploadPhoto', body);
+  }
+  function getPhoto(photoId) {
+    return postAction('getPhoto', { photoId });
+  }
+  function deletePhoto(photoId) {
+    return postAction('deletePhoto', { photoId });
+  }
+  // 写真ID→スプレッドシート「写真」シート用の説明(対局日時・和了者・内容)
+  function photoMeta(photoId) {
+    const games = storage.getGames().concat(storage.getActiveGame() ? [storage.getActiveGame()] : []);
+    for (const g of games) {
+      for (const ev of g.events || []) {
+        if (ev.type !== 'WIN') continue;
+        const w = ev.winners.find((x) => x.photo === photoId);
+        if (!w) continue;
+        const pl = storage.getPlayers().find((p) => p.id === g.seats[w.seat].playerId);
+        const score = w.directPoints != null ? w.directPoints + '点' : w.han >= 5 ? ({ 5: '満貫', 6: '跳満', 8: '倍満', 11: '三倍満' }[yaku.tierOf(w.han)] || (Math.floor(w.han / 13) > 1 ? Math.floor(w.han / 13) + '倍役満' : '役満')) : w.han + '翻' + w.fu + '符';
+        return {
+          gameId: g.id,
+          gameAt: g.startedAt || g.createdAt || null,
+          winner: pl ? pl.name : '',
+          desc: (ev.kyoku || '') + ' ' + (ev.method === 'ron' ? 'ロン' : 'ツモ') + ' ' + score + (yaku.summary(w) ? ' ' + yaku.summary(w) : ''),
+        };
+      }
+    }
+    return {};
+  }
+  let photoBusy = null;
+  let lastPhoto = null;
+  // 写真の送信(未送信分と削除予定)。GASが旧バージョン(写真未対応)なら photo_unsupported
+  function flushPhotos() {
+    if (!photoBusy) {
+      photoBusy = (async () => {
+        if (!isConfigured() || !navigator.onLine) return { ok: false, error: 'offline' };
+        let r = await photos.uploadPending(photoMeta);
+        if (!r.ok && r.error === 'bad_request') r = { ok: false, error: 'photo_unsupported' };
+        lastPhoto = r;
+        return r;
+      })().finally(() => { photoBusy = null; });
+    }
+    return photoBusy;
+  }
 
   // 送信キューを順に処理。オフライン/失敗時はキューに残す。
   // v2.2: 同時に複数回呼ばれても二重送信しないよう、実行中は同じ Promise を返す
@@ -1602,6 +1839,8 @@ const sync = (function () {
   async function flushQueueInner() {
     if (!isConfigured()) return { ok: false, error: 'not_configured' };
     if (!navigator.onLine) return { ok: false, error: 'offline' };
+    // v2.5: 写真を先に送る(局履歴シートの写真リンク用)。写真の失敗では対局の送信を止めない
+    try { await flushPhotos(); } catch (e) {}
     let q = storage.getSyncQueue();
     let sent = 0;
     let lastError = null;
@@ -1758,7 +1997,7 @@ const sync = (function () {
     return { ok, error: !pushed.ok ? pushed.error : !pulled.ok ? pulled.error : pushed2.error, pulled };
   }
 
-  return { cfg, isConfigured, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, upsertSettings, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, queueAllGames, pullAndMerge, syncNow };
+  return { cfg, isConfigured, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, upsertSettings, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, queueAllGames, pullAndMerge, syncNow, uploadPhoto, getPhoto, deletePhoto, flushPhotos, photoMeta, lastPhotoResult: () => lastPhoto };
 })();
 
 // ==== stats ==== プレイヤー詳細統計(F-33・6.13.2 唯一の正)。派生データのみ、DOM非依存の純粋関数群。
@@ -2015,8 +2254,9 @@ const share = (function () {
     if (typeof DecompressionStream === 'undefined') throw new Error('unsupported_decompress');
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
-    writer.write(bytes);
-    writer.close();
+    // 破損データでは write/close も失敗する。エラーは readable 側で受けるので、ここでは握りつぶす(未処理の例外にしない)
+    writer.write(bytes).catch(() => {});
+    writer.close().catch(() => {});
     const buf = await new Response(ds.readable).arrayBuffer();
     return new TextDecoder().decode(buf);
   }
@@ -2573,7 +2813,7 @@ const ui = (function () {
     const r = currentRoute();
     let tab = 'game';
     if (r.startsWith('#/settings')) tab = 'settings';
-    else if (r.startsWith('#/records') || r.startsWith('#/players-stats') || r === '#/stats') tab = 'records';
+    else if (r.startsWith('#/records') || r.startsWith('#/players-stats') || r === '#/stats' || r === '#/album') tab = 'records';
     else if (r.startsWith('#/misc')) tab = 'misc';
     document.querySelectorAll('.tabbtn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   }
@@ -2636,6 +2876,10 @@ const ui = (function () {
       showTabbar(true);
       $app.innerHTML = screenStats();
       bindStatsScreen();
+    } else if (r === '#/album') {
+      showTabbar(true);
+      $app.innerHTML = screenAlbum();
+      bindAlbumScreen();
     } else if (r === '#/players-stats') {
       showTabbar(true);
       $app.innerHTML = screenPlayersStats();
@@ -4230,6 +4474,86 @@ const ui = (function () {
   // =================================================================
   // v2.3(F-37): 役の記録(役チップ+ドラ枚数+音声入力)
   // =================================================================
+  // =================================================================
+  // v2.5(F-39): 和了の写真(撮影・選択/表示/アルバム)
+  // =================================================================
+  // <img data-ph="写真ID"> に画像を読み込む(端末に無ければ Drive から取得)
+  function hydratePhotos(root) {
+    (root || document).querySelectorAll('img[data-ph]').forEach((img) => {
+      if (img.dataset.phDone) return;
+      img.dataset.phDone = '1';
+      img.classList.add('ph-loading');
+      photos.url(img.dataset.ph).then((u) => {
+        img.classList.remove('ph-loading');
+        if (u) img.src = u;
+        else { img.classList.add('ph-missing'); img.alt = '写真なし'; img.title = 'この端末に写真がありません(同期の設定・電波を確認してください)'; }
+      }).catch(() => { img.classList.remove('ph-loading'); img.classList.add('ph-missing'); });
+    });
+  }
+  // カメラで撮る/アルバムから選ぶ → 縮小して保存 → cb(写真ID)
+  function pickPhoto(gameId, rotateDeg, cb) {
+    const overlay = openSheet(
+      '<div class="sheet-header"><span></span><h2>和了の写真</h2><button data-close class="iconbtn">×</button></div>' +
+      '<div class="action-list">' +
+      '<button data-ph-src="camera">📷 カメラで撮る</button>' +
+      '<button data-ph-src="album">🖼 アルバムから選ぶ</button>' +
+      '<button class="cancel" data-close2>キャンセル</button>' +
+      '</div>',
+      { center: false, rotateDeg: rotateDeg || 0 }
+    );
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    overlay.querySelector('[data-close2]').onclick = () => closeOverlay(overlay);
+    overlay.querySelectorAll('[data-ph-src]').forEach((b) => b.addEventListener('click', () => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = 'image/*';
+      if (b.dataset.phSrc === 'camera') input.setAttribute('capture', 'environment');
+      input.style.display = 'none';
+      document.body.appendChild(input);
+      input.addEventListener('change', async () => {
+        const file = input.files && input.files[0];
+        input.remove();
+        if (!file) return;
+        toast('写真を保存中…');
+        try {
+          const id = await photos.addFromFile(file, gameId);
+          cb(id);
+        } catch (e) {
+          toast('写真を保存できませんでした: ' + (e && e.message ? e.message : e));
+        }
+      });
+      closeOverlay(overlay);
+      input.click();
+    }));
+  }
+  // 写真を全画面で表示(ダブルタップで拡大)。opts: { rotateDeg, title, onYaku }
+  function openPhotoViewer(photoId, opts) {
+    opts = opts || {};
+    const overlay = openSheet(
+      '<div class="pv">' +
+      '<div class="pv-head"><button data-close class="pv-btn">✕ 閉じる</button><span class="pv-title">' + (opts.title || '') + '</span></div>' +
+      '<div class="pv-body"><img data-ph="' + photoId + '" alt="和了の写真"></div>' +
+      '<div class="pv-foot">' +
+      (opts.onYaku ? '<button class="pv-btn" data-pv-yaku>役を付ける/編集</button>' : '') +
+      '<a class="pv-btn" data-pv-save download="mahjong_' + photoId + '.jpg">端末に保存</a>' +
+      '</div></div>',
+      { full: true, rotateDeg: opts.rotateDeg || 0 }
+    );
+    overlay.classList.add('pv-overlay');
+    hydratePhotos(overlay);
+    photos.url(photoId).then((u) => { const a = overlay.querySelector('[data-pv-save]'); if (u) a.href = u; else a.remove(); });
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    const body = overlay.querySelector('.pv-body');
+    let lastTap = 0;
+    body.addEventListener('click', () => {
+      const now = Date.now();
+      if (now - lastTap < 350) body.classList.toggle('zoom');
+      lastTap = now;
+    });
+    const yk = overlay.querySelector('[data-pv-yaku]');
+    if (yk) yk.onclick = () => { closeOverlay(overlay); opts.onYaku(); };
+  }
+
   // 選んだ人がよく使う役を先頭に(過去の和了から集計)
   function yakuOrderFor(playerId) {
     const count = {};
@@ -4256,6 +4580,7 @@ const ui = (function () {
       st.yaku = (base.yaku || []).slice();
       st.open = !!base.open;
       Object.assign(st.dora, base.dora || {});
+      if (base.photo) st.photo = base.photo; // v2.5
       return st;
     }
     if (ctx.riichi) st.yaku.push('riichi');
@@ -4273,6 +4598,9 @@ const ui = (function () {
       '<div class="yk-top">' +
       '<button class="chip' + (st.open ? ' selected' : '') + '" data-yk-open' + (ctx.riichi ? ' disabled style="opacity:.4;"' : '') + '>鳴きあり</button>' +
       (appSettings().voiceYakuInput ? '<button class="chip" data-yk-voice>🎤 音声</button>' : '') +
+      (st.photo
+        ? '<span class="yk-ph"><img data-ph="' + st.photo + '" data-yk-photo-view alt="写真"><button class="yk-ph-x" data-yk-photo-del title="写真を外す">×</button></span>'
+        : '<button class="chip" data-yk-photo-add>📷 写真</button>') +
       '<span class="yk-total">' + (st.yaku.length || yaku.doraTotal(st.dora) ? '合計 ' + total + '翻' : '役は任意') + '</span>' +
       '</div>' +
       '<div class="chips" style="padding-top:4px;">' + shown.map(chip).join('') + '<button class="chip" data-yk-more>その他の役…</button></div>' +
@@ -4301,6 +4629,13 @@ const ui = (function () {
       (menzenOff ? ' disabled style="opacity:.3;"' : '') + (why ? ' data-why="' + why + '"' : '') + '>' + (label || yaku.name(id)) + '</button>';
   }
   function bindYakuPicker(box, st, ctx, onChange, rotateDeg) {
+    hydratePhotos(box);
+    const phAdd = box.querySelector('[data-yk-photo-add]');
+    if (phAdd) phAdd.onclick = () => pickPhoto(ctx.gameId, rotateDeg, (id) => { st.photo = id; redraw(); });
+    const phView = box.querySelector('[data-yk-photo-view]');
+    if (phView) phView.onclick = () => openPhotoViewer(st.photo, { rotateDeg });
+    const phDel = box.querySelector('[data-yk-photo-del]');
+    if (phDel) phDel.onclick = () => { st.photo = null; redraw(); };
     const redraw = () => {
       box.innerHTML = yakuPickerHtml(st, ctx);
       bindYakuPicker(box, st, ctx, onChange, rotateDeg);
@@ -4424,6 +4759,7 @@ const ui = (function () {
     if (st.yaku.length) w.yaku = st.yaku.slice();
     if (Object.keys(dora).length) w.dora = dora;
     if (st.open && (st.yaku.length || Object.keys(dora).length)) w.open = true;
+    if (st.photo) w.photo = st.photo; // v2.5(F-39): 和了の写真ID
     return w;
   }
   // 局履歴から役を後で付ける/直す
@@ -4432,11 +4768,11 @@ const ui = (function () {
     const w = ev.winners[wIdx];
     let s = engine.initialState(game);
     for (let i = 0; i < evIdx; i++) s = engine.applyEvent(s, game, game.events[i]);
-    const ctx = { playerId: game.seats[w.seat].playerId, riichi: !!s.riichi[w.seat], method: ev.method, mode: game.mode };
-    const st = newYakuState(ctx, w.yaku || w.dora ? w : null);
+    const ctx = { playerId: game.seats[w.seat].playerId, riichi: !!s.riichi[w.seat], method: ev.method, mode: game.mode, gameId: game.id };
+    const st = newYakuState(ctx, w.yaku || w.dora || w.photo ? w : null);
     const scoreTxt = w.directPoints != null ? w.directPoints + '点' : w.han + '翻' + (w.han < 5 ? w.fu + '符' : '');
     const overlay = openSheet(
-      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>役の記録</h2><span></span></div>' +
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>役・写真の記録</h2><span></span></div>' +
       '<div class="sheet-body"><div class="hint" style="padding:10px 20px 0;">' + ev.kyoku + ' ' + playerName(game.seats[w.seat].playerId) + ' ' + (ev.method === 'ron' ? 'ロン' : 'ツモ') + ' ' + scoreTxt + '</div>' +
       '<div class="card" style="margin-top:8px;"><div id="yk-box"></div></div>' +
       '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-save>保存</button>' +
@@ -4448,8 +4784,10 @@ const ui = (function () {
     bindYakuPicker(box, st, ctx, null, 0);
     const save = (clear) => {
       const nw = Object.assign({}, w);
-      delete nw.yaku; delete nw.dora; delete nw.open;
+      delete nw.yaku; delete nw.dora; delete nw.open; delete nw.photo;
       if (!clear) attachYaku(nw, st);
+      else if (st.photo) nw.photo = st.photo; // 「役の記録を消す」でも写真は残す
+      if (w.photo && w.photo !== nw.photo) photos.remove(w.photo); // 外した/差し替えた写真は端末と Drive から消す
       const winners = ev.winners.slice();
       winners[wIdx] = nw;
       game.events = game.events.slice();
@@ -4468,7 +4806,8 @@ const ui = (function () {
       extra = ev.winners.map((w, k) => {
         const sm = yaku.summary(w);
         return '<div class="hist-yaku">' + (ev.winners.length > 1 ? seatNames[w.seat] + ': ' : '') + (sm ? '役: ' + sm : '<span style="color:var(--sub);">役の記録なし</span>') +
-          (editable ? ' <button class="linkbtn" data-yk-edit="' + idx + ':' + k + '">' + (sm ? '編集' : '役を付ける') + '</button>' : '') + '</div>';
+          (w.photo ? '<img class="hist-ph" data-ph="' + w.photo + '" data-ph-open="' + idx + ':' + k + '" alt="📷">' : '') +
+          (editable ? ' <button class="linkbtn" data-yk-edit="' + idx + ':' + k + '">' + (sm || w.photo ? '編集' : '役・写真を付ける') + '</button>' : '') + '</div>';
       }).join('');
     }
     return '<div class="history-item"><span>' + engine.eventDescription(game, ev, seatNames) + extra + '</span><span class="l">' + ev.kyoku + ' ' + ev.honba + '本場</span></div>';
@@ -4477,6 +4816,77 @@ const ui = (function () {
     root.querySelectorAll('[data-yk-edit]').forEach((b) => b.addEventListener('click', () => {
       const [i, k] = b.dataset.ykEdit.split(':').map(Number);
       openYakuEditor(game, i, k, onSaved);
+    }));
+    // v2.5: 写真のサムネイル → 全画面表示(そこから役の編集へ)
+    hydratePhotos(root);
+    root.querySelectorAll('[data-ph-open]').forEach((img) => img.addEventListener('click', () => {
+      const [i, k] = img.dataset.phOpen.split(':').map(Number);
+      const ev = game.events[i];
+      const w = ev.winners[k];
+      openPhotoViewer(w.photo, { title: winTitle(game, ev, w), onYaku: () => openYakuEditor(game, i, k, onSaved) });
+    }));
+  }
+  // 和了の見出し 例「東2局 佐藤 ツモ 満貫」
+  function winTitle(game, ev, w) {
+    const score = w.directPoints != null ? w.directPoints + '点' : w.han >= 5 ? (w.han >= 13 ? (w.han >= 26 ? Math.floor(w.han / 13) + '倍役満' : '役満') : { 5: '満貫', 6: '跳満', 8: '倍満', 11: '三倍満' }[yaku.tierOf(w.han)]) : w.han + '翻' + w.fu + '符';
+    return (ev.kyoku || '') + ' ' + playerName(game.seats[w.seat].playerId) + ' ' + (ev.method === 'ron' ? 'ロン' : 'ツモ') + ' ' + score;
+  }
+
+  // ---- v2.5(F-39): 和了アルバム (#/album) ----
+  function albumItems() {
+    const items = [];
+    const games = storage.getGames().filter((g) => !g.deleted);
+    const ag = storage.getActiveGame();
+    if (ag && !games.some((g) => g.id === ag.id)) games.push(ag);
+    games.forEach((g) => (g.events || []).forEach((ev, i) => {
+      if (ev.type !== 'WIN') return;
+      ev.winners.forEach((w, k) => {
+        if (w.photo) items.push({ g, ev, w, i, k, at: ev.at || g.startedAt || 0, active: !!(ag && ag.id === g.id) });
+      });
+    }));
+    return items.sort((a, b) => b.at - a.at);
+  }
+  function screenAlbum() {
+    const f = S.albumFilter || (S.albumFilter = { player: 'all', ym: false });
+    const all = albumItems();
+    const pids = [...new Set(all.map((x) => x.g.seats[x.w.seat].playerId))];
+    let items = all;
+    if (f.player !== 'all') items = items.filter((x) => x.g.seats[x.w.seat].playerId === f.player);
+    if (f.ym) items = items.filter((x) => x.w.han >= 13);
+    const chip = (v, l) => '<button class="chip' + (f.player === v ? ' selected' : '') + '" data-al-player="' + v + '">' + l + '</button>';
+    const tiles = items.map((x, n) => {
+      const sm = yaku.summary(x.w);
+      return '<div class="al-tile" data-al-open="' + n + '"><img data-ph="' + x.w.photo + '" alt="">' +
+        '<div class="al-cap"><b>' + winTitle(x.g, x.ev, x.w).replace(/^\S+ /, '') + '</b><span>' + fmtDateTime(x.at) + '</span>' + (sm ? '<span class="al-yk">' + sm + '</span>' : '') + '</div></div>';
+    }).join('');
+    return (
+      topbar('和了アルバム', '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"></span>') +
+      '<div class="chips" style="padding-top:8px;">' + chip('all', '全員') + pids.map((pid) => chip(pid, playerName(pid))).join('') + '</div>' +
+      '<div class="chips" style="padding-top:0;"><button class="chip' + (f.ym ? ' selected' : '') + '" data-al-ym>役満だけ</button><span style="margin-left:auto;color:var(--sub);font-size:12px;align-self:center;">' + items.length + '枚</span></div>' +
+      (items.length ? '<div class="al-grid">' + tiles + '</div>' : '<div class="empty-state"><div class="big">📷</div>写真付きの和了はまだありません<br><small>和了入力の役カードの「📷 写真」から撮影できます</small></div>') +
+      '<div style="height:24px;"></div>'
+    );
+  }
+  function bindAlbumScreen() {
+    const f = S.albumFilter;
+    const back = $app.querySelector('[data-act="back"]');
+    if (back) back.onclick = () => navigate(S.albumBack || '#/records');
+    $app.querySelectorAll('[data-al-player]').forEach((b) => b.addEventListener('click', () => { f.player = b.dataset.alPlayer; render(); }));
+    const ym = $app.querySelector('[data-al-ym]');
+    if (ym) ym.onclick = () => { f.ym = !f.ym; render(); };
+    let items = albumItems();
+    if (f.player !== 'all') items = items.filter((x) => x.g.seats[x.w.seat].playerId === f.player);
+    if (f.ym) items = items.filter((x) => x.w.han >= 13);
+    hydratePhotos($app);
+    $app.querySelectorAll('[data-al-open]').forEach((t) => t.addEventListener('click', () => {
+      const x = items[+t.dataset.alOpen];
+      const onSaved = () => {
+        if (x.active) { S.game = x.g; saveActiveGame(); }
+        else { storage.saveGame(x.g); sync.queueGameSave(x.g); sync.flushQueue(); }
+        toast('保存しました');
+        render();
+      };
+      openPhotoViewer(x.w.photo, { title: fmtDateTime(x.at) + ' ' + winTitle(x.g, x.ev, x.w), onYaku: () => openYakuEditor(x.g, x.i, x.k, onSaved) });
     }));
   }
 
@@ -4549,7 +4959,7 @@ const ui = (function () {
     const isDealer = preSt.dealerIdx === seat;
     const role = isDealer ? 'dealer' : 'child';
     // v2.3: 役の選択状態(清算確認から戻ったときは前回の選択を復元)
-    const ykCtx = { playerId: S.game.seats[seat].playerId, riichi: !!preSt.riichi[seat], method, mode: S.game.mode };
+    const ykCtx = { playerId: S.game.seats[seat].playerId, riichi: !!preSt.riichi[seat], method, mode: S.game.mode, gameId: S.game.id };
     const draftKey = S.game.id + ':' + S.game.events.length + ':' + seat + ':' + method;
     if (!S.yakuDraft || S.yakuDraft.key !== draftKey) S.yakuDraft = { key: draftKey, st: newYakuState(ykCtx) };
     const ykSt = S.yakuDraft.st;
@@ -5751,7 +6161,7 @@ const ui = (function () {
       ? '<span class="side"><button class="iconbtn" data-act="toggle-select">' + (S.selectMode ? '完了' : '選択') + '</button></span>'
       : '<span class="side"></span>';
     return (
-      topbar('戦績', '<span class="side"><button class="textbtn" data-act="open-stats">📊集計</button></span>', right) +
+      topbar('戦績', '<span class="side"><button class="textbtn" data-act="open-stats">📊集計</button><button class="textbtn" data-act="open-album">📷</button></span>', right) +
       '<div class="seg"><button class="' + (view === 'list' ? 'active' : '') + '" data-view="list">対局一覧</button><button class="' + (view === 'players' ? 'active' : '') + '" data-view="players">プレイヤー</button><button class="' + (view === 'sessions' ? 'active' : '') + '" data-view="sessions">会</button></div>' +
       (view === 'list' ? recordsListHtml() : view === 'players' ? screenPlayersStatsInner() : sessionsListHtml()) +
       (view === 'list' && S.selectMode
@@ -5798,6 +6208,11 @@ const ui = (function () {
     if (os) os.onclick = () => {
       S.statsBack = '#/records';
       navigate('#/stats');
+    };
+    const oa = $app.querySelector('[data-act="open-album"]');
+    if (oa) oa.onclick = () => {
+      S.albumBack = '#/records';
+      navigate('#/album');
     };
     $app.querySelectorAll('[data-view]').forEach((b) =>
       b.addEventListener('click', () => {
@@ -6525,6 +6940,7 @@ const ui = (function () {
       topbar('その他') +
       '<div class="section-title">データ</div><div class="card">' +
       '<div class="list-row tap" data-act="aggregate"><div class="label">集計</div><span class="chev">›</span></div>' +
+      '<div class="list-row tap" data-act="album"><div class="label">和了アルバム(写真)</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="import"><div class="label">対局データをインポート</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="export"><div class="label">対局データを送信(JSON / QR・URL)</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="share-history"><div class="label">共有履歴</div><span class="chev">›</span></div>' +
@@ -6557,12 +6973,16 @@ const ui = (function () {
   }
 
   function syncErrorLabel(err) {
-    const map = { not_configured: 'GAS URLが未設定です', offline: 'オフラインです', unauthorized: '合言葉が違います', locked: 'サーバーが混み合っています', bad_request: 'GASが古い可能性があります(再デプロイしてください)' };
+    const map = { not_configured: 'GAS URLが未設定です', offline: 'オフラインです', unauthorized: '合言葉が違います', locked: 'サーバーが混み合っています', bad_request: 'GASが古い可能性があります(再デプロイしてください)', photo_unsupported: 'GASが写真に未対応です(Code.gs を更新して再デプロイしてください)' };
     return map[err] || err || '不明なエラー';
   }
 
   function bindMiscScreen() {
     const q = (s) => $app.querySelector(s);
+    q('[data-act="album"]').onclick = () => {
+      S.albumBack = '#/misc';
+      navigate('#/album');
+    };
     q('[data-act="aggregate"]').onclick = () => {
       S.statsBack = '#/misc';
       navigate('#/stats');
@@ -6593,7 +7013,10 @@ const ui = (function () {
       toast('同期中...');
       const res = await sync.syncNow();
       S.players = storage.getPlayers();
-      toast(res.ok ? '同期が完了しました' : '同期に失敗しました: ' + syncErrorLabel(res.error));
+      const ph = sync.lastPhotoResult();
+      toast(!res.ok ? '同期に失敗しました: ' + syncErrorLabel(res.error)
+        : ph && !ph.ok ? '同期しました(写真は未送信: ' + syncErrorLabel(ph.error) + ')'
+        : '同期が完了しました' + (ph && ph.sent ? '(写真' + ph.sent + '枚)' : ''));
       render();
     };
     q('[data-act="resend-all"]').onclick = async () => {
@@ -7184,6 +7607,7 @@ const ui = (function () {
       });
     }
     window.addEventListener('online', () => sync.flushQueue());
+    photos.gc(); // v2.5: 使われていない未送信の写真を掃除
   }
 
   return { init };
@@ -7865,6 +8289,27 @@ const selftest = (function () {
           const s4 = engine.initialState(g); s4.points = [40000, 30000, 20000, 10000];
           checkBool('TC-17-7 満貫以上が必要(他家ロン三倍満/直撃跳満/親かぶりツモ倍満)', (() => { const cs = engine.winConditions(g, s4, 2).targets[0].cases; const f = (l) => cs.find((x) => x.loserSeat === l); return !f(3).hands.length && f(3).limit === 11 && f(0).limit === 6 && f(null).limit === 8; })());
           checkBool('TC-17-8 山分け設定は同点を未達扱い', engine.rankAfter([25000, 25000, 25000, 25000], 0, { tieBreak: 'split' }) === 4 && engine.rankAfter([25000, 25000, 25000, 25000], 0, { tieBreak: 'seatOrder' }) === 1);
+          // v2.5(F-39): 和了の写真
+          {
+            try {
+              const c = document.createElement('canvas'); c.width = 3200; c.height = 2400;
+              c.getContext('2d').fillRect(0, 0, 10, 10);
+              const big = await new Promise((r) => c.toBlob(r, 'image/png'));
+              const small = await photos.resize(big);
+              const bmp = await createImageBitmap(small);
+              checkBool('TC-18-2 長い辺を1600pxに縮小(JPEG)', bmp.width === 1600 && bmp.height === 1200 && small.type === 'image/jpeg');
+              const id = photos.newId();
+              await photos.put({ id, blob: small, mime: 'image/jpeg', createdAt: Date.now(), uploaded: false });
+              const got = await photos.get(id);
+              checkBool('TC-18-3 端末(IndexedDB)に保存・取得', !!got && got.blob.size === small.size && /^ph_/.test(id));
+              const b64 = await photos.blobToBase64(small);
+              checkBool('TC-18-4 Base64 変換の往復', photos.base64ToBlob(b64, 'image/jpeg').size === small.size);
+              await photos.remove(id);
+              checkBool('TC-18-5 未送信の写真は削除しても Drive 削除予定に入れない', !(await photos.get(id)) && !storage.get('mj.photoDeletes', []).includes(id));
+            } catch (e) {
+              checkBool('TC-18-2〜5 写真の保存(IndexedDB/Canvas): ' + e, false);
+            }
+          }
         }
         checkBool('TC-16-16 役満', sc(['kokushi'], 'ron', false, {}).ym === 1 && sc([], 'ron', false, {}).minHan === 0);
         // 集計
