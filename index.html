@@ -428,7 +428,7 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.4.1';
 const SPEC_VERSION = '2.4';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
@@ -1203,8 +1203,10 @@ const engine = (function () {
   }
   const COND_LIMITS = [5, 6, 8, 11, 13];
   // 和了の候補(和了方法ごと)。ロンの20符、2翻25符ツモ(七対子ツモは3翻以上)は存在しないので除く
+  // v2.4.1: 符は通常あり得る50符までを候補にする(60符以上は満貫以上で代替)
+  const COND_MAX_FU = 50;
   function condFuOptions(han, method) {
-    return domain.validFuOptions(han).filter((fu) => !(method === 'ron' && fu === 20) && !(method === 'tsumo' && han === 2 && fu === 25));
+    return domain.validFuOptions(han).filter((fu) => fu <= COND_MAX_FU && !(method === 'ron' && fu === 20) && !(method === 'tsumo' && han === 2 && fu === 25));
   }
   // state の局で seat が和了したときの順位条件
   // 戻り値: { seat, rank, points, targets: [{ rank, targetSeat, diff, cases: [{ method, loserSeat, hands:[{han,fu}], limit, impossible, any }] }] }
@@ -7854,9 +7856,9 @@ const selftest = (function () {
           const hs = (c) => c.hands.map((h) => h.han + '/' + h.fu).join(',') + (c.limit ? ',L' + c.limit : '');
           const top = cw.targets[0];
           checkBool('TC-17-1 現在3位・目標は1位と2位', cw.rank === 3 && cw.targets.length === 2 && top.targetSeat === 0 && top.diff === 5000);
-          checkBool('TC-17-2 直撃(同点は上家が上) 1翻80符/2翻40符/3翻25符', hs(top.cases.find((c) => c.loserSeat === 0)) === '1/80,2/40,3/25');
-          checkBool('TC-17-3 他家から 2翻80符/3翻40符/4翻25符', hs(top.cases.find((c) => c.loserSeat === 3)) === '2/80,3/40,4/25');
-          checkBool('TC-17-4 本場・供託を含む', (() => { const s2 = JSON.parse(JSON.stringify(st0)); s2.sticks = 2; s2.honba = 1; return hs(engine.winConditions(g, s2, 2).targets[0].cases.find((c) => c.loserSeat === 3)) === '1/90,2/50,3/25'; })());
+          checkBool('TC-17-2 直撃(同点は上家が上) 2翻40符/3翻25符(50符まで)', hs(top.cases.find((c) => c.loserSeat === 0)) === '2/40,3/25');
+          checkBool('TC-17-3 他家から 3翻40符/4翻25符(50符まで)', hs(top.cases.find((c) => c.loserSeat === 3)) === '3/40,4/25');
+          checkBool('TC-17-4 本場・供託を含む', (() => { const s2 = JSON.parse(JSON.stringify(st0)); s2.sticks = 2; s2.honba = 1; return hs(engine.winConditions(g, s2, 2).targets[0].cases.find((c) => c.loserSeat === 3)) === '2/50,3/25'; })());
           checkBool('TC-17-5 2位(席1)へは同点上家判定で何でもOK', cw.targets[1].targetSeat === 1 && cw.targets[1].cases.every((c) => c.any));
           const s3 = engine.initialState(g); s3.points = [99000, 1000, 0, 0];
           checkBool('TC-17-6 役満でも届かない', engine.winConditions(g, s3, 3).targets[0].cases.every((c) => c.impossible));
