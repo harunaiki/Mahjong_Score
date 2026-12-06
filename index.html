@@ -436,6 +436,35 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 .yk-bar{flex:1;height:8px;background:#eef0f4;border-radius:4px;overflow:hidden;}
 .yk-bar i{display:block;height:100%;background:var(--accent);border-radius:4px;}
 .yk-c{width:84px;text-align:right;color:var(--sub);font-size:12px;}
+/* v2.6(F-40): 成績レポート共有・PDF(印刷)・閲覧モード */
+.rp-desc{font-size:11.5px;color:var(--sub);font-weight:400;margin-top:2px;}
+.viewer-badge{display:inline-block;font-size:11px;font-weight:700;color:#fff;background:var(--accent);border-radius:10px;padding:2px 8px;margin-left:6px;vertical-align:middle;}
+.viewer-note{font-size:12px;color:var(--sub);text-align:center;padding:8px 14px 0;}
+#print-root{display:none;}
+@media print{
+  body.print-report > *:not(#print-root){display:none !important;}
+  body.print-report{background:#fff !important;}
+  body.print-report #print-root{display:block;}
+  @page{size:A4;margin:12mm;}
+}
+.rp{font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;color:#1c1c1e;font-size:11pt;}
+.rp-head{text-align:center;border-bottom:3px solid #3d9440;padding-bottom:8px;margin-bottom:10px;}
+.rp-app{font-size:9pt;color:#3d9440;font-weight:700;letter-spacing:.1em;}
+.rp h1{font-size:18pt;margin:2px 0;}
+.rp-filter{font-size:10pt;color:#555;}
+.rp-sec{break-inside:avoid;page-break-inside:avoid;margin:12px 0;}
+.rp h2{font-size:13pt;margin:0 0 2px;color:#1f5322;border-left:5px solid #3d9440;padding-left:6px;}
+.rp-subt{font-size:9pt;color:#777;margin:0 0 4px 11px;}
+.rp-tbl{width:100%;border-collapse:collapse;}
+.rp-tbl td{border-bottom:1px solid #e4e4e8;padding:4px 6px;vertical-align:top;}
+.rp-tbl .rp-h td{font-weight:700;color:#3d9440;border-bottom:none;padding-top:8px;}
+.rp-l{width:60%;font-weight:600;}
+.rp-s{font-size:8.5pt;color:#777;font-weight:400;}
+.rp-r{text-align:right;font-weight:800;white-space:nowrap;}
+.rp-r.pos{color:#2e6bd1;}
+.rp-r.neg{color:#d64545;}
+.rp-rs{text-align:right;font-size:9pt;color:#555;white-space:nowrap;width:1%;}
+.rp-foot{text-align:center;font-size:8pt;color:#999;margin-top:14px;}
 </style>
 </head>
 <body>
@@ -450,8 +479,8 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.5.0';
-const SPEC_VERSION = '2.5';
+const APP_VERSION = '2.6.0';
+const SPEC_VERSION = '2.6';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
@@ -1280,7 +1309,20 @@ const engine = (function () {
 // ==== storage ==== (localStorage, all values JSON strings)
 const storage = (function () {
   'use strict';
+  // v2.6(F-40): 閲覧モードでは閲覧者の端末の localStorage を一切読み書きせず、メモリ上のデータだけを使う
+  let mem = null;
+  function useMemory(initial) {
+    mem = {};
+    Object.keys(initial || {}).forEach((k) => { mem[k] = JSON.stringify(initial[k]); });
+  }
+  function isMemory() {
+    return !!mem;
+  }
   function get(key, fallback) {
+    if (mem) {
+      if (!(key in mem)) return fallback;
+      try { return JSON.parse(mem[key]); } catch (e) { return fallback; }
+    }
     try {
       const raw = localStorage.getItem(key);
       if (raw == null) return fallback;
@@ -1290,6 +1332,7 @@ const storage = (function () {
     }
   }
   function set(key, value) {
+    if (mem) { mem[key] = JSON.stringify(value); return; }
     try {
       localStorage.setItem(key, JSON.stringify(value));
     } catch (e) {
@@ -1297,6 +1340,7 @@ const storage = (function () {
     }
   }
   function remove(key) {
+    if (mem) { delete mem[key]; return; }
     localStorage.removeItem(key);
   }
 
@@ -1490,6 +1534,8 @@ const storage = (function () {
     get,
     set,
     remove,
+    useMemory,
+    isMemory,
     defaultRules,
     getRules,
     setRules,
@@ -1997,7 +2043,7 @@ const sync = (function () {
     return { ok, error: !pushed.ok ? pushed.error : !pulled.ok ? pulled.error : pushed2.error, pulled };
   }
 
-  return { cfg, isConfigured, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, upsertSettings, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, queueAllGames, pullAndMerge, syncNow, uploadPhoto, getPhoto, deletePhoto, flushPhotos, photoMeta, lastPhotoResult: () => lastPhoto };
+  return { cfg, isConfigured, postAction, ping, list, getGames, upsertGames, upsertPlayers, upsertSessions, upsertSettings, flushQueue, queueGameSave, queuePlayersSave, queueSessionSave, queueAllGames, pullAndMerge, syncNow, uploadPhoto, getPhoto, deletePhoto, flushPhotos, photoMeta, lastPhotoResult: () => lastPhoto };
 })();
 
 // ==== stats ==== プレイヤー詳細統計(F-33・6.13.2 唯一の正)。派生データのみ、DOM非依存の純粋関数群。
@@ -2641,6 +2687,7 @@ const ui = (function () {
     selectMode: false,
     selectedIds: [],
     playerStatsFilter: { mode: 'all', period: 'all' },
+    viewer: null, // v2.6(F-40): 閲覧モードのとき {url, vt, hideYen, loading, error, at}
   };
 
   const WINDS4 = ['東', '南', '西', '北'];
@@ -2826,6 +2873,10 @@ const ui = (function () {
     const r = currentRoute();
     stopGameTimer();
     releaseWakeLock();
+    if (S.viewer) {
+      renderViewer(r);
+      return;
+    }
     if (r === '#/' || r === '') {
       showTabbar(true);
       $app.innerHTML = screenSetup();
@@ -2898,6 +2949,111 @@ const ui = (function () {
     }
     syncTabbarActive();
     $app.scrollTop = 0;
+  }
+
+  // =================================================================
+  // v2.6: F-40 閲覧モード(?view=…)。データは GAS から読むだけ・メモリ上のみ
+  // =================================================================
+  function renderViewer(r) {
+    showTabbar(false);
+    const v = S.viewer;
+    if (v.loading || v.error) {
+      $app.innerHTML = topbar('成績ビューア') +
+        (v.loading
+          ? '<div class="empty-state"><div class="big">⏳</div>最新の成績を読み込んでいます…</div>'
+          : '<div class="empty-state"><div class="big">🙈</div>' + viewerErrorText(v.error) + '<div style="margin-top:14px;"><button class="btn btn-ghost" data-act="viewer-reload">再読み込み</button></div></div>');
+      const rb = $app.querySelector('[data-act="viewer-reload"]');
+      if (rb) rb.onclick = () => loadViewerData();
+      return;
+    }
+    S.statsBack = '#/';
+    S.playerBack = null;
+    if (r.startsWith('#/sessions/')) {
+      const sid = r.split('/')[2];
+      $app.innerHTML = screenSessionDetail(sid) + viewerFootHtml();
+      bindSessionDetailScreen(sid);
+    } else if (r === '#/stats') {
+      $app.innerHTML = screenStats() + viewerFootHtml();
+      bindStatsScreen();
+    } else if (r.startsWith('#/players-stats/')) {
+      const pid = decodeURIComponent(r.split('/')[2] || '');
+      S.playerBack = '#/';
+      $app.innerHTML = screenPlayerDetail(pid) + viewerFootHtml();
+      bindPlayerDetailScreen(pid);
+    } else {
+      if (r !== '#/' && r !== '') { location.replace('#/'); }
+      $app.innerHTML = screenViewerHome();
+      bindViewerHome();
+    }
+    $app.scrollTop = 0;
+  }
+  function viewerErrorText(err) {
+    if (err === 'unauthorized' || err === 'view_disabled') return 'このリンクは無効になっています。<br>リンクを作り直した可能性があります。最新のリンクを送ってもらってください。';
+    if (err === 'bad_link') return 'リンクの形式が正しくありません。';
+    if (err === 'bad_request') return 'スプレッドシート側のコードが古いため表示できません。<br>(管理している人に Code.gs の更新を依頼してください)';
+    return '読み込みに失敗しました。通信状態を確認してください。<br><span style="font-size:11px;">' + String(err || '') + '</span>';
+  }
+  function viewerFootHtml() {
+    return '<div class="viewer-note">閲覧専用 ・ ' + fmtDateTime(S.viewer.at) + ' 時点' + (S.viewer.hideYen ? ' ・ 金額は非表示' : '') + '</div><div style="height:24px;"></div>';
+  }
+  function screenViewerHome() {
+    const games = storage.getGames().filter((g) => g.status === 'finished' && !g.deleted);
+    return (
+      topbar('成績ビューア<span class="viewer-badge">閲覧専用</span>', '<span class="side"></span>', '<span class="side"><button class="iconbtn" data-act="viewer-reload" title="最新にする">↻</button></span>') +
+      '<div class="viewer-note">' + fmtDateTime(S.viewer.at) + ' 時点 ・ 対局 ' + games.length + ' 件' + (S.viewer.hideYen ? ' ・ 金額は非表示' : '') + '</div>' +
+      '<div style="padding:12px 14px 0;display:flex;gap:8px;">' +
+      '<button class="btn btn-primary" style="flex:1;" data-act="viewer-stats">📊 集計(ランキング・役・記録)</button>' +
+      '<button class="btn btn-ghost" data-act="report-share" title="共有">📤</button></div>' +
+      '<div class="section-title">会</div>' + sessionsListHtml() +
+      '<div class="section-title">プレイヤー</div>' + screenPlayersStatsInner()
+    );
+  }
+  function bindViewerHome() {
+    $app.querySelector('[data-act="viewer-reload"]').onclick = () => loadViewerData();
+    $app.querySelector('[data-act="viewer-stats"]').onclick = () => navigate('#/stats');
+    $app.querySelector('[data-act="report-share"]').onclick = () => openReportShareSheet({});
+    $app.querySelectorAll('[data-session-card]').forEach((b) => b.addEventListener('click', () => navigate('#/sessions/' + b.dataset.sessionCard)));
+    $app.querySelectorAll('[data-player]').forEach((row) => row.addEventListener('click', () => navigate('#/players-stats/' + encodeURIComponent(row.dataset.player))));
+  }
+  // GAS の閲覧専用 API(?action=view&vt=…)から最新データを取得
+  async function loadViewerData() {
+    const v = S.viewer;
+    v.loading = !v.at;
+    v.error = null;
+    if (v.loading) render();
+    else toast('最新の成績を読み込んでいます…', 1500);
+    let res;
+    try {
+      const resp = await fetch(v.url + '?action=view&vt=' + encodeURIComponent(v.vt), { redirect: 'follow' });
+      res = await resp.json();
+    } catch (e) {
+      res = { ok: false, error: String(e) };
+    }
+    v.loading = false;
+    if (!res || !res.ok) {
+      if (v.at) toast('読み込みに失敗しました');
+      else v.error = (res && res.error) || 'unknown';
+    } else {
+      storage.setGames(res.games || []);
+      storage.setPlayers(res.players || []);
+      storage.setSessions(res.sessions || []);
+      S.players = storage.getPlayers();
+      v.hideYen = !!res.hideYen;
+      v.at = res.generatedAt || Date.now();
+    }
+    render();
+  }
+  function initViewer(code) {
+    const p = parseViewParam(code);
+    storage.useMemory({}); // 閲覧者の端末の localStorage は使わない
+    S.players = [];
+    S.game = null;
+    S.viewer = { url: p ? p.u : '', vt: p ? p.t : '', hideYen: true, loading: !!p, error: p ? null : 'bad_link', at: null };
+    document.body.classList.add('viewer-mode');
+    document.title = '麻雀の成績(閲覧専用)';
+    if (p && p.s && (!location.hash || location.hash === '#/')) location.replace('#/sessions/' + p.s);
+    render();
+    if (p) loadViewerData();
   }
 
   function showTabbar(show) {
@@ -3035,8 +3191,10 @@ const ui = (function () {
     const rows = agg.byPlayer
       .map(
         (a) =>
-          '<div class="venue-row"><div><div class="nm">' + playerName(a.playerId) + '</div><div class="sub">' + a.count + '局 ・ 合計' + fmtPt(a.totalPt) + '</div></div>' +
-          '<div class="final ' + (a.finalYen >= 0 ? 'pos' : 'neg') + '">' + (a.finalYen >= 0 ? '+' : '') + a.finalYen.toLocaleString() + '円</div></div>'
+          '<div class="venue-row"><div><div class="nm">' + playerName(a.playerId) + '</div><div class="sub">' + a.count + '局' + (yenVisibleUI() ? ' ・ 合計' + fmtPt(a.totalPt) : '') + '</div></div>' +
+          (yenVisibleUI()
+            ? '<div class="final ' + (a.finalYen >= 0 ? 'pos' : 'neg') + '">' + (a.finalYen >= 0 ? '+' : '') + a.finalYen.toLocaleString() + '円</div></div>'
+            : '<div class="final ' + (a.totalPt >= 0 ? 'pos' : 'neg') + '">' + fmtPt(a.totalPt) + '</div></div>')
       )
       .join('');
     const gameRows = agg.games
@@ -3045,31 +3203,34 @@ const ui = (function () {
       .map((g) => {
         const ranked = [...(g.result || [])].sort((x, y) => x.rank - y.rank);
         const top = ranked[0];
-        return '<div class="list-row tap" data-open-game="' + g.id + '"><div class="label">' + fmtDateTime(g.startedAt) + ' ・ MF' + g.serialNo + '</div><div class="value">' + (top ? playerName(top.playerId) + ' ' + fmtPt(top.totalPt) : '') + '<span class="chev">›</span></div></div>';
+        return '<div class="list-row' + (S.viewer ? '' : ' tap') + '" data-open-game="' + g.id + '"><div class="label">' + fmtDateTime(g.startedAt) + ' ・ MF' + g.serialNo + '</div><div class="value">' + (top ? playerName(top.playerId) + ' ' + fmtPt(top.totalPt) : '') + (S.viewer ? '' : '<span class="chev">›</span>') + '</div></div>';
       })
       .join('');
-    const noticeHtml = agg.individualVenueYen
+    const noticeHtml = agg.individualVenueYen && yenVisibleUI() && !S.viewer
       ? '<div class="hint" style="color:var(--red);text-align:center;">対局単位の場代 合計¥' + agg.individualVenueYen.toLocaleString() + ' が別途精算済みです(この会精算には含まれません)</div>'
       : '';
     return (
-      topbar(session.name, '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="session-edit">✎</button></span>') +
+      topbar(session.name, '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="report-share" title="共有">📤</button>' + (S.viewer ? '' : '<button class="iconbtn" data-act="session-edit">✎</button>') + '</span>') +
       '<div class="hint" style="text-align:center;padding-top:8px;">' + fmtSessionPeriod(session) + (session.memo ? ' ・ ' + session.memo : '') + '</div>' +
       '<div class="section-title">会集計</div>' +
       noticeHtml +
       '<div class="card">' + (rows || '<div class="list-row"><div class="label" style="color:var(--sub);">対局がありません</div></div>') + '</div>' +
-      '<div style="padding:14px 14px 4px;"><button class="btn btn-ghost btn-block" style="border:1px solid var(--line);" data-act="session-venue">会の場代精算' + (session.venue ? '(再編集)' : '') + '</button></div>' +
+      (S.viewer ? '' : '<div style="padding:14px 14px 4px;"><button class="btn btn-ghost btn-block" style="border:1px solid var(--line);" data-act="session-venue">会の場代精算' + (session.venue ? '(再編集)' : '') + '</button></div>') +
       '<div class="section-title">対局(' + agg.games.length + '件)</div>' +
       '<div class="card">' + (gameRows || '<div class="list-row"><div class="label" style="color:var(--sub);">対局がありません</div></div>') + '</div>' +
-      '<div style="padding:16px 14px;display:flex;gap:10px;">' +
+      (S.viewer ? '' : '<div style="padding:16px 14px;display:flex;gap:10px;">' +
       (session.endedAt ? '' : '<button class="btn btn-ghost" style="flex:1;" data-act="session-end2">会を終了</button>') +
       '<button class="btn btn-danger-text" data-act="session-delete">会を削除</button>' +
-      '</div>' +
+      '</div>') +
       '<div style="height:20px;"></div>'
     );
   }
 
   function bindSessionDetailScreen(sessionId) {
-    $app.querySelector('[data-act="back"]').onclick = () => navigate('#/records');
+    $app.querySelector('[data-act="back"]').onclick = () => navigate(S.viewer ? '#/' : '#/records');
+    const shareBtn = $app.querySelector('[data-act="report-share"]');
+    if (shareBtn) shareBtn.onclick = () => openReportShareSheet({ session: sessionId });
+    if (S.viewer) return; // 閲覧モード: 対局の詳細・編集は開かない
     $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
     const editBtn = $app.querySelector('[data-act="session-edit"]');
     if (editBtn) editBtn.onclick = () => openSessionEditSheet(sessionId);
@@ -6290,11 +6451,11 @@ const ui = (function () {
       .map(
         (a) =>
           '<div class="stat-row tap" data-player="' + a.id + '"><div class="nm">' + a.name + '<div style="font-size:11px;color:var(--sub);">' + a.count + '戦</div></div>' +
-          '<div class="col">' + fmtPt(a.totalPt) + '</div><div class="col">' + a.totalYen.toLocaleString() + '円</div><div class="col">' + (a.rankSum / a.count).toFixed(2) + '位</div><span class="chev">›</span></div>'
+          '<div class="col">' + fmtPt(a.totalPt) + '</div>' + (yenVisibleUI() ? '<div class="col">' + a.totalYen.toLocaleString() + '円</div>' : '') + '<div class="col">' + (a.rankSum / a.count).toFixed(2) + '位</div><span class="chev">›</span></div>'
       )
       .join('');
     return (
-      '<div class="stat-head"><div class="nm">プレイヤー</div><div class="col">合計pt</div><div class="col">収支</div><div class="col">平均順位</div></div>' +
+      '<div class="stat-head"><div class="nm">プレイヤー</div><div class="col">合計pt</div>' + (yenVisibleUI() ? '<div class="col">収支</div>' : '') + '<div class="col">平均順位</div></div>' +
       '<div class="card">' + (rows || '<div class="list-row"><div class="label" style="color:var(--sub);">データがありません</div></div>') + '</div>' +
       '<div class="hint" style="text-align:center;">行タップでプレイヤー詳細統計へ</div>' +
       '<div style="height:20px;"></div>'
@@ -6367,14 +6528,16 @@ const ui = (function () {
       ? '<div class="hint">※局単位の指標は履歴のある ' + sty.evGameCount + '/' + sm.count + ' 対局から算出</div>'
       : '';
     return (
-      topbar(playerName(playerId), '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"></span>') +
+      topbar(playerName(playerId), '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="report-share" title="共有">📤</button></span>') +
       '<div class="chips" style="padding-top:8px;">' + modeChips + '</div>' +
       '<div class="chips" style="padding-top:0;">' + periodChips + '</div>' +
       '<div class="section-title">サマリ</div>' +
       '<div class="metric-grid">' +
       '<div class="metric-cell"><div class="v">' + sm.count + '</div><div class="l">対局数</div></div>' +
       '<div class="metric-cell"><div class="v ' + (sm.sumPt >= 0 ? 'pos' : 'neg') + '" style="color:' + (sm.sumPt >= 0 ? 'var(--plus)' : 'var(--minus)') + ';">' + fmtPt(sm.sumPt) + '</div><div class="l">合計pt</div></div>' +
-      '<div class="metric-cell"><div class="v">' + sm.sumYen.toLocaleString() + '円</div><div class="l">総収支(賭け対局)</div></div>' +
+      (yenVisibleUI()
+        ? '<div class="metric-cell"><div class="v">' + sm.sumYen.toLocaleString() + '円</div><div class="l">総収支(賭け対局)</div></div>'
+        : '<div class="metric-cell"><div class="v">' + (sm.count ? (((sm.rankCounts[1] || 0) / sm.count) * 100).toFixed(1) + '%' : '—') + '</div><div class="l">トップ率</div></div>') +
       '<div class="metric-cell"><div class="v">' + sm.avgRank.toFixed(2) + '位</div><div class="l">平均順位</div></div>' +
       '</div>' +
       '<div class="section-title">順位分布</div>' +
@@ -6414,6 +6577,8 @@ const ui = (function () {
       ys.list.slice(0, 8).map((y) => '<div class="yk-stat"><span class="yk-n">' + yaku.name(y.id) + '</span><span class="yk-bar"><i style="width:' + Math.round((y.count / max) * 100) + '%"></i></span><span class="yk-c">' + y.count + '回 ・ ' + (y.rate * 100).toFixed(0) + '%</span></div>').join('') + '</div>';
   }
   function bindPlayerDetailScreen(playerId) {
+    $app.querySelector('[data-act="report-share"]').onclick = () =>
+      openReportShareSheet({ mode: S.playerStatsFilter.mode, period: S.playerStatsFilter.period, playerId, onlyPlayer: true });
     $app.querySelector('[data-act="back"]').onclick = () => {
       const to = S.playerBack || '#/records';
       S.playerBack = null;
@@ -6455,14 +6620,40 @@ const ui = (function () {
     const d = new Date(ts);
     return (d.getMonth() + 1) + '/' + d.getDate();
   }
-  const STATS_PERIODS2 = [['all', '全期間'], ['year', '今年'], ['month', '今月'], ['30d', '直近30日']];
-  function statsGames() {
-    const f = S.statsFilter;
-    let range = periodRange(f.period);
-    if (f.period === 'year') range = { from: new Date(new Date().getFullYear(), 0, 1).getTime() };
-    let games = stats.filterGames(storage.getGames(), f.mode, range);
-    if (f.session !== 'all') games = games.filter((g) => g.sessionId === f.session);
+  const STATS_PERIODS2 = [['all', '全期間'], ['year', '今年'], ['month', '今月'], ['30d', '直近30日'], ['custom', '期間指定']];
+  // v2.6: 期間指定(YYYY-MM-DD。from は当日0:00、to は当日23:59:59.999)
+  function dayStart(str) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str || '');
+    return m ? new Date(+m[1], +m[2] - 1, +m[3]).getTime() : null;
+  }
+  function rangeOf(f) {
+    if (f.period === 'year') return { from: new Date(new Date().getFullYear(), 0, 1).getTime() };
+    if (f.period === 'custom') {
+      const from = dayStart(f.from);
+      const to = dayStart(f.to);
+      return { from: from == null ? undefined : from, to: to == null ? undefined : to + 86400000 - 1 };
+    }
+    return periodRange(f.period);
+  }
+  // f = {period, from, to, mode, session}。集計画面と共有レポートで共通
+  function gamesFor(f) {
+    let games = stats.filterGames(storage.getGames(), f.mode, rangeOf(f));
+    if (f.session && f.session !== 'all') games = games.filter((g) => g.sessionId === f.session);
     return games;
+  }
+  function statsGames() {
+    return gamesFor(S.statsFilter);
+  }
+  function ymd(ts) {
+    const d = new Date(ts);
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function customRangeHtml(f, attr) {
+    if (f.period !== 'custom') return '';
+    return '<div class="date-range" style="display:flex;gap:8px;align-items:center;padding:0 14px 6px;">' +
+      '<input class="txt" type="date" ' + attr + '="from" value="' + (f.from || '') + '" style="flex:1;">' +
+      '<span style="color:var(--sub);">〜</span>' +
+      '<input class="txt" type="date" ' + attr + '="to" value="' + (f.to || '') + '" style="flex:1;"></div>';
   }
   function screenStats() {
     const f = S.statsFilter;
@@ -6481,8 +6672,9 @@ const ui = (function () {
     else if (tab === 'yaku') body = statsYakuHtml(games);
     else body = statsRecordsHtml(games);
     return (
-      topbar('集計', '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"></span>') +
+      topbar('集計', '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="report-share" title="共有">📤</button></span>') +
       '<div class="chips" style="padding-top:8px;">' + chips(STATS_PERIODS2, 'period', 'data-st-period') + '</div>' +
+      customRangeHtml(f, 'data-st-date') +
       '<div class="chips" style="padding-top:0;">' + chips([['all', '全モード'], ['yonma', '4人麻雀'], ['sanma', '3人麻雀'], ['yonin_sanma', '4人3麻']], 'mode', 'data-st-mode') + '</div>' +
       sessionSel +
       '<div class="hint" style="padding:6px 20px 0;">対象 ' + games.length + ' 対局</div>' +
@@ -6493,7 +6685,8 @@ const ui = (function () {
   }
   function statsRankHtml(games) {
     const f = S.statsFilter;
-    const m = RANK_METRICS.find((x) => x[0] === f.metric) || RANK_METRICS[0];
+    const metrics = RANK_METRICS.filter((x) => x[0] !== 'sumYen' || yenVisibleUI());
+    const m = metrics.find((x) => x[0] === f.metric) || metrics[0];
     const [key, , asc, fmt] = m;
     const rows = stats.ranking(games).filter((r) => r.count >= f.minGames);
     const valued = rows.filter((r) => r[key] != null).sort((a, b) => (asc ? a[key] - b[key] : b[key] - a[key]) || b.count - a.count);
@@ -6510,7 +6703,7 @@ const ui = (function () {
         '<span class="rk-val' + (key === 'sumPt' || key === 'avgPt' || key === 'sumYen' ? (r[key] >= 0 ? ' pos' : ' neg') : '') + '">' + (r[key] == null ? '—' : fmt(r[key])) + '</span></div>';
     };
     return (
-      '<div class="chips rk-metrics">' + RANK_METRICS.map(([k, l]) => '<button class="chip' + (k === key ? ' selected' : '') + '" data-st-metric="' + k + '">' + l + '</button>').join('') + '</div>' +
+      '<div class="chips rk-metrics">' + metrics.map(([k, l]) => '<button class="chip' + (k === key ? ' selected' : '') + '" data-st-metric="' + k + '">' + l + '</button>').join('') + '</div>' +
       '<div class="chips" style="padding-top:0;"><span style="font-size:12px;color:var(--sub);align-self:center;">対象:</span>' +
       [1, 3, 5, 10].map((n) => '<button class="chip' + (f.minGames === n ? ' selected' : '') + '" data-st-min="' + n + '">' + (n === 1 ? '全員' : n + '戦以上') + '</button>').join('') + '</div>' +
       '<div class="card">' + (valued.concat(nulls).map(rowHtml).join('') || '<div class="list-row"><div class="label" style="color:var(--sub);">該当するプレイヤーがいません</div></div>') + '</div>' +
@@ -6548,7 +6741,13 @@ const ui = (function () {
     const f = S.statsFilter;
     const on = (sel, fn) => $app.querySelectorAll(sel).forEach((b) => b.addEventListener('click', () => { fn(b); render(); }));
     $app.querySelector('[data-act="back"]').onclick = () => navigate(S.statsBack || '#/records');
-    on('[data-st-period]', (b) => { f.period = b.dataset.stPeriod; });
+    $app.querySelector('[data-act="report-share"]').onclick = () =>
+      openReportShareSheet({ session: f.session, period: f.period, from: f.from, to: f.to, mode: f.mode, minGames: f.minGames });
+    on('[data-st-period]', (b) => {
+      f.period = b.dataset.stPeriod;
+      if (f.period === 'custom' && !f.from) { f.from = ymd(Date.now() - 30 * 86400000); f.to = ymd(Date.now()); }
+    });
+    $app.querySelectorAll('[data-st-date]').forEach((inp) => { inp.onchange = () => { f[inp.dataset.stDate] = inp.value; render(); }; });
     on('[data-st-mode]', (b) => { f.mode = b.dataset.stMode; });
     on('[data-st-tab]', (b) => { f.tab = b.dataset.stTab; });
     on('[data-st-metric]', (b) => { f.metric = b.dataset.stMetric; });
@@ -6560,7 +6759,7 @@ const ui = (function () {
       S.playerBack = '#/stats';
       navigate('#/players-stats/' + encodeURIComponent(b.dataset.stPlayer));
     }));
-    $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
+    if (!S.viewer) $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
     const m = $app.querySelector('.rk-metrics .selected');
     if (m) m.scrollIntoView({ block: 'nearest', inline: 'center' });
   }
@@ -6941,6 +7140,8 @@ const ui = (function () {
       '<div class="section-title">データ</div><div class="card">' +
       '<div class="list-row tap" data-act="aggregate"><div class="label">集計</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="album"><div class="label">和了アルバム(写真)</div><span class="chev">›</span></div>' +
+      '<div class="list-row tap" data-act="report-share"><div class="label">成績を共有(画像・テキスト・PDF)</div><span class="chev">›</span></div>' +
+      '<div class="list-row tap" data-act="view-link"><div class="label">閲覧リンク(会のメンバー用・常に最新)</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="import"><div class="label">対局データをインポート</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="export"><div class="label">対局データを送信(JSON / QR・URL)</div><span class="chev">›</span></div>' +
       '<div class="list-row tap" data-act="share-history"><div class="label">共有履歴</div><span class="chev">›</span></div>' +
@@ -6979,6 +7180,8 @@ const ui = (function () {
 
   function bindMiscScreen() {
     const q = (s) => $app.querySelector(s);
+    q('[data-act="report-share"]').onclick = () => openReportShareSheet({});
+    q('[data-act="view-link"]').onclick = () => openViewLinkSheet(null);
     q('[data-act="album"]').onclick = () => {
       S.albumBack = '#/misc';
       navigate('#/album');
@@ -7359,6 +7562,523 @@ const ui = (function () {
   }
 
   // =================================================================
+  // v2.6: F-40 成績レポートの共有(画像・テキスト・PDF)と閲覧リンク(6.22)
+  // =================================================================
+  const REPORT_SECTIONS = [['session', '会の結果'], ['rank', 'ランキング'], ['yaku', '役'], ['records', '記録'], ['player', '個人成績']];
+  const MODE_LABEL2 = { all: '全モード', yonma: '4人麻雀', sanma: '3人麻雀', yonin_sanma: '4人3麻' };
+  const SHARE_YEN_KEY = 'mj.share.showYen';
+  const VIEW_HIDE_YEN_KEY = 'mj.share.viewHideYen'; // 閲覧リンクは既定で金額なし
+  // 閲覧リンク(F-40)で金額を隠す設定のときは、どの画面でも円を出さない
+  function yenVisibleUI() {
+    return !(S.viewer && S.viewer.hideYen);
+  }
+  function yenStr(v) {
+    return (v > 0 ? '+' : v < 0 ? '−' : '±') + Math.abs(Math.round(v)).toLocaleString() + '円';
+  }
+  function medalOf(rank) {
+    return rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank + '.';
+  }
+  // 値が同じなら同順位
+  function rankNumbers(list, key) {
+    let rank = 0, prev = null;
+    return list.map((x, i) => {
+      if (prev === null || x[key] !== prev) { rank = i + 1; prev = x[key]; }
+      return rank;
+    });
+  }
+  function reportFilterLabel(o, session) {
+    const parts = [];
+    if (session) parts.push('会: ' + session.name);
+    else if (o.period === 'custom') parts.push((o.from || '').replace(/-/g, '/') + '〜' + (o.to || '').replace(/-/g, '/'));
+    else parts.push((STATS_PERIODS2.find((x) => x[0] === o.period) || ['', '全期間'])[1]);
+    if (o.mode && o.mode !== 'all') parts.push(MODE_LABEL2[o.mode]);
+    return parts.join(' ・ ');
+  }
+  // レポートのデータ(画像・テキスト・PDF で共通)。各セクションは行の並び
+  //   row: {type:'row'|'head', left, sub, right, rightSub, tone:'pos'|'neg'|null}
+  // o = {session, period, from, to, mode, playerId, minGames, sections:{session,rank,yaku,records,player}, showYen}
+  function buildReport(o) {
+    const games = gamesFor(o);
+    const session = o.session && o.session !== 'all' ? storage.getSessions().find((s) => s.id === o.session) || null : null;
+    const anyYen = games.some((g) => g.venue || (g.result || []).some((r) => r.yen != null)) || !!(session && session.venue);
+    const showYen = !!o.showYen && anyYen && yenVisibleUI();
+    const sec = o.sections || {};
+    const tone = (v) => (v > 0 ? 'pos' : v < 0 ? 'neg' : null);
+    const pct = (v) => (v == null ? '—' : (v * 100).toFixed(0) + '%');
+    const sections = [];
+
+    if (sec.session && session) {
+      const agg = computeSessionAggregate(session);
+      const list = agg.byPlayer.slice();
+      const ranks = rankNumbers(list, 'totalPt');
+      sections.push({
+        key: 'session', title: '会の結果', subtitle: session.name + ' ・ ' + fmtSessionPeriod(session) + ' ・ ' + agg.games.length + '対局',
+        rows: list.map((a, i) => ({ type: 'row', left: medalOf(ranks[i]) + ' ' + playerName(a.playerId), sub: a.count + '局', right: fmtPt(a.totalPt), rightSub: showYen ? yenStr(a.finalYen) : '', tone: tone(a.totalPt) })),
+      });
+    }
+    if (sec.rank) {
+      const list = stats.ranking(games).filter((r) => r.count >= (o.minGames || 1)).sort((a, b) => b.sumPt - a.sumPt || b.count - a.count).slice(0, 20);
+      const ranks = rankNumbers(list, 'sumPt');
+      sections.push({
+        key: 'rank', title: 'ランキング(合計pt)', subtitle: (o.minGames > 1 ? o.minGames + '戦以上 ・ ' : '') + '平均順位・トップ率・和了率',
+        rows: list.map((r, i) => ({ type: 'row', left: medalOf(ranks[i]) + ' ' + playerName(r.playerId), sub: r.count + '戦 ・ 平均' + r.avgRank.toFixed(2) + '位 ・ トップ' + pct(r.topRate) + ' ・ 和了' + pct(r.winRate), right: fmtPt(r.sumPt), rightSub: showYen ? yenStr(r.sumYen) : '', tone: tone(r.sumPt) })),
+      });
+    }
+    if (sec.yaku) {
+      const ys = stats.yakuStats(games, null);
+      sections.push({
+        key: 'yaku', title: 'よく出た役', subtitle: ys.recorded ? '役の記録がある和了 ' + ys.recorded + ' / 全和了 ' + ys.wins : '役の記録がありません',
+        rows: ys.list.slice(0, 10).map((y) => ({ type: 'row', left: yaku.name(y.id), right: y.count + '回', rightSub: (y.rate * 100).toFixed(0) + '%' })),
+      });
+    }
+    if (sec.records) {
+      const rc = stats.records(games);
+      const winRow = (w) => ({ type: 'row', left: playerName(w.playerId), sub: fmtMD(w.at || w.game.startedAt) + (w.kyoku ? ' ' + w.kyoku : '') + (w.yaku.length || Object.keys(w.dora || {}).length ? ' ・ ' + yaku.summary(w) : ''), right: w.points.toLocaleString() + '点', rightSub: w.method === 'ron' ? 'ロン' : 'ツモ' });
+      const rows = [];
+      if (rc.topWins.length) rows.push({ type: 'head', left: '最高打点' }, ...rc.topWins.slice(0, 3).map(winRow));
+      if (rc.yakuman.length) rows.push({ type: 'head', left: '役満' }, ...rc.yakuman.slice(0, 5).map(winRow));
+      if (rc.topGames.length) rows.push({ type: 'head', left: '1対局の最高pt' }, ...rc.topGames.slice(0, 3).map((x) => ({ type: 'row', left: playerName(x.playerId), sub: fmtMD(x.game.endedAt || x.game.startedAt), right: fmtPt(x.totalPt), tone: tone(x.totalPt) })));
+      sections.push({ key: 'records', title: '記録', subtitle: rows.length ? '' : '記録がありません', rows });
+    }
+    if (sec.player && o.playerId) {
+      const pid = o.playerId;
+      const sm = stats.summary(games, pid);
+      const sty = stats.styleMetrics(games, pid);
+      const ys = stats.yakuStats(games, pid);
+      const rivals = stats.rivalStats(games, pid).slice(0, 5);
+      const kv = (k, v, t) => ({ type: 'row', left: k, right: v, tone: t || null });
+      const rows = [
+        kv('対局数', sm.count + '戦'),
+        kv('合計pt', fmtPt(sm.sumPt), tone(sm.sumPt)),
+        kv('平均順位', sm.count ? sm.avgRank.toFixed(2) + '位' : '—'),
+        kv('トップ率', sm.count ? pct((sm.rankCounts[1] || 0) / sm.count) : '—'),
+        kv('連対率 / ラス回避率', sm.count ? pct(sm.rentaiRate) + ' / ' + pct(sm.lastAvoidRate) : '—'),
+        kv('和了率 / 放銃率', pct(sty.winRate) + ' / ' + pct(sty.dealRate)),
+        kv('リーチ率', pct(sty.riichiRate)),
+        kv('平均打点', sty.avgWinPoints == null ? '—' : sty.avgWinPoints.toLocaleString() + '点'),
+      ];
+      if (showYen) rows.push(kv('収支', yenStr(sm.sumYen), tone(sm.sumYen)));
+      if (ys.list.length) rows.push({ type: 'head', left: 'よく和了る役' }, ...ys.list.slice(0, 5).map((y) => ({ type: 'row', left: yaku.name(y.id), right: y.count + '回', rightSub: (y.rate * 100).toFixed(0) + '%' })));
+      if (rivals.length) rows.push({ type: 'head', left: '直対収支' }, ...rivals.map((r) => ({ type: 'row', left: 'vs ' + playerName(r.playerId), sub: r.count + '戦 ' + r.win + '勝' + r.lose + '敗', right: fmtPt(r.ptSum), tone: tone(r.ptSum) })));
+      sections.push({ key: 'player', title: '個人成績: ' + playerName(pid), subtitle: '', rows });
+    }
+    const onlyPlayer = sections.length === 1 && sections[0].key === 'player';
+    return {
+      title: session ? session.name + ' の結果' : onlyPlayer ? playerName(o.playerId) + ' の成績' : '成績レポート',
+      filterLabel: reportFilterLabel(o, session),
+      count: games.length,
+      generatedAt: Date.now(),
+      showYen,
+      anyYen,
+      sections,
+    };
+  }
+
+  // ---- テキスト(LINE 等に貼る) ----
+  function reportText(rep) {
+    const L = ['🀄 ' + rep.title, '📅 ' + rep.filterLabel + ' ・ ' + rep.count + '対局'];
+    rep.sections.forEach((s) => {
+      L.push('', '【' + s.title + '】');
+      if (s.subtitle) L.push(s.subtitle);
+      s.rows.forEach((r) => {
+        if (r.type === 'head') { L.push('▼' + r.left); return; }
+        L.push(r.left + '  ' + (r.right || '') + (r.rightSub ? ' ' + r.rightSub : ''));
+        if (r.sub) L.push('　　' + r.sub);
+      });
+    });
+    L.push('', '(' + fmtDateTime(rep.generatedAt) + ' 時点 ・ 雀点)');
+    return L.join('\n');
+  }
+
+  // ---- 画像(縦長 1080px 幅。高さは内容に合わせる) ----
+  const REPORT_IMG = { W: 1080, pad: 48, headH: 250, titleH: 92, subH: 40, rowH: 74, rowSubH: 104, headRowH: 58, gap: 32 };
+  function drawReport(ctx, rep) {
+    const P = REPORT_IMG, W = P.W;
+    const H = ctx.canvas.height;
+    const grad = ctx.createLinearGradient(0, 0, 0, Math.max(H, 1));
+    grad.addColorStop(0, '#3d9440');
+    grad.addColorStop(1, '#1f5322');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,.85)';
+    ctx.font = '600 28px sans-serif';
+    ctx.fillText('雀点', W / 2, 66);
+    ctx.fillStyle = '#fff';
+    ctx.font = '800 54px sans-serif';
+    ctx.fillText(truncateText(ctx, rep.title, W - 2 * P.pad), W / 2, 140);
+    ctx.font = '500 28px sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,.9)';
+    ctx.fillText(truncateText(ctx, rep.filterLabel + ' ・ ' + rep.count + '対局', W - 2 * P.pad), W / 2, 190);
+    let y = P.headH;
+    const cardX = P.pad, cardW = W - 2 * P.pad, inX = cardX + 32, inR = cardX + cardW - 32;
+    rep.sections.forEach((s) => {
+      const bodyH = s.rows.reduce((h, r) => h + (r.type === 'head' ? P.headRowH : r.sub ? P.rowSubH : P.rowH), 0);
+      const cardH = P.titleH + (s.subtitle ? P.subH : 0) + bodyH + 24;
+      ctx.fillStyle = '#ffffff';
+      roundRectPath(ctx, cardX, y, cardW, cardH, 26);
+      ctx.fill();
+      let cy = y + 64;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#1f5322';
+      ctx.font = '800 38px sans-serif';
+      ctx.fillText(truncateText(ctx, s.title, inR - inX), inX, cy);
+      cy += 28;
+      if (s.subtitle) {
+        ctx.font = '400 24px sans-serif';
+        ctx.fillStyle = '#8a8a8e';
+        ctx.fillText(truncateText(ctx, s.subtitle, inR - inX), inX, cy + 12);
+        cy += P.subH;
+      }
+      s.rows.forEach((r, i) => {
+        if (r.type === 'head') {
+          ctx.font = '700 26px sans-serif';
+          ctx.fillStyle = '#3d9440';
+          ctx.fillText('▼ ' + r.left, inX, cy + 42);
+          cy += P.headRowH;
+          return;
+        }
+        const h = r.sub ? P.rowSubH : P.rowH;
+        // 右側: 2行の行は right(上)/rightSub(下)、1行の行は … right rightSub と横並び
+        ctx.textAlign = 'right';
+        ctx.font = '500 24px sans-serif';
+        const subW = r.rightSub ? ctx.measureText(r.rightSub).width : 0;
+        if (r.rightSub) {
+          ctx.fillStyle = '#555';
+          ctx.fillText(r.rightSub, inR, cy + (r.sub ? 86 : 50));
+        }
+        ctx.font = '800 40px sans-serif';
+        const rightW = ctx.measureText(r.right || '').width;
+        const rightX = r.sub || !r.rightSub ? inR : inR - subW - 16;
+        ctx.fillStyle = r.tone === 'pos' ? '#2e6bd1' : r.tone === 'neg' ? '#d64545' : '#1c1c1e';
+        ctx.fillText(r.right || '', rightX, cy + 50);
+        ctx.textAlign = 'left';
+        ctx.font = '700 34px sans-serif';
+        ctx.fillStyle = '#1c1c1e';
+        ctx.fillText(truncateText(ctx, r.left, rightX - rightW - inX - 24), inX, cy + 50);
+        if (r.sub) {
+          ctx.font = '400 23px sans-serif';
+          ctx.fillStyle = '#8a8a8e';
+          ctx.fillText(truncateText(ctx, r.sub, inR - inX - subW - 24), inX, cy + 86);
+        }
+        if (i < s.rows.length - 1 && s.rows[i + 1].type !== 'head') {
+          ctx.strokeStyle = '#eee';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(inX, cy + h - 2);
+          ctx.lineTo(inR, cy + h - 2);
+          ctx.stroke();
+        }
+        cy += h;
+      });
+      y += cardH + P.gap;
+    });
+    ctx.textAlign = 'center';
+    ctx.font = '400 22px sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,.75)';
+    ctx.fillText(fmtDateTime(rep.generatedAt) + ' 時点 ・ Recorded with 雀点', W / 2, y + 30);
+    return y + 70;
+  }
+  function buildReportCanvas(rep) {
+    const probe = document.createElement('canvas');
+    probe.width = REPORT_IMG.W;
+    probe.height = 1;
+    const H = Math.min(16000, Math.max(600, Math.ceil(drawReport(probe.getContext('2d'), rep))));
+    const canvas = document.createElement('canvas');
+    canvas.width = REPORT_IMG.W;
+    canvas.height = H;
+    drawReport(canvas.getContext('2d'), rep);
+    return canvas;
+  }
+
+  // ---- PDF(印刷用 HTML。ブラウザの印刷 →「PDFに保存」) ----
+  function reportHtml(rep) {
+    const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    return '<div class="rp">' +
+      '<div class="rp-head"><div class="rp-app">雀点</div><h1>' + esc(rep.title) + '</h1><div class="rp-filter">' + esc(rep.filterLabel) + ' ・ ' + rep.count + '対局</div></div>' +
+      rep.sections.map((s) =>
+        '<section class="rp-sec"><h2>' + esc(s.title) + '</h2>' + (s.subtitle ? '<div class="rp-subt">' + esc(s.subtitle) + '</div>' : '') +
+        '<table class="rp-tbl">' + s.rows.map((r) => r.type === 'head'
+          ? '<tr class="rp-h"><td colspan="3">' + esc(r.left) + '</td></tr>'
+          : '<tr><td class="rp-l">' + esc(r.left) + (r.sub ? '<div class="rp-s">' + esc(r.sub) + '</div>' : '') + '</td>' +
+            '<td class="rp-r ' + (r.tone || '') + '">' + esc(r.right) + '</td><td class="rp-rs">' + esc(r.rightSub) + '</td></tr>').join('') +
+        '</table></section>').join('') +
+      '<div class="rp-foot">' + fmtDateTime(rep.generatedAt) + ' 時点 ・ Recorded with 雀点</div></div>';
+  }
+  function printReport(rep) {
+    let root = document.getElementById('print-root');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'print-root';
+      document.body.appendChild(root);
+    }
+    root.innerHTML = reportHtml(rep);
+    document.body.classList.add('print-report');
+    const done = () => {
+      document.body.classList.remove('print-report');
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => {
+      try { window.print(); } catch (e) { toast('この環境では印刷(PDF保存)ができません'); done(); }
+    }, 60);
+  }
+
+  function shareFileOrDownload(blob, filename, title) {
+    const file = new File([blob], filename, { type: blob.type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      return navigator.share({ files: [file], title }).catch((e) => { if (e && e.name !== 'AbortError') toast('共有に失敗しました'); });
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('画像を保存しました');
+    return Promise.resolve();
+  }
+  function lineShareUrl(text) {
+    return 'https://line.me/R/share?text=' + encodeURIComponent(text);
+  }
+  function copyText(text, okMsg) {
+    const fallback = () => {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast(okMsg || 'コピーしました'); } catch (e) { toast('コピーできませんでした'); }
+      ta.remove();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast(okMsg || 'コピーしました'), fallback);
+    else fallback();
+  }
+  function openReportImage(rep) {
+    const canvas = buildReportCanvas(rep);
+    const overlay = openSheet(
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>画像で共有</h2><span></span></div>' +
+      '<div style="padding:0 14px;"><img class="share-preview-img" data-rp-img src="' + canvas.toDataURL('image/png') + '"></div>' +
+      '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-rp-share>' + (navigator.canShare ? '共有(LINE など)' : '画像を保存') + '</button></div>',
+      { full: true }
+    );
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    overlay.querySelector('[data-rp-share]').onclick = () =>
+      canvas.toBlob((blob) => { if (blob) shareFileOrDownload(blob, 'mahjong_report_' + ymd(Date.now()) + '.png', rep.title); }, 'image/png');
+  }
+  function openReportText(rep) {
+    const text = reportText(rep);
+    const overlay = openSheet(
+      '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>テキストで共有</h2><span></span></div>' +
+      '<div style="padding:0 14px;"><textarea class="txt" data-rp-text style="width:100%;height:46vh;font-size:13px;line-height:1.5;">' + text.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</textarea></div>' +
+      '<div style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">' +
+      '<a class="btn btn-primary btn-block" data-rp-line style="text-align:center;background:#06c755;" href="#" target="_blank" rel="noopener">LINEで送る</a>' +
+      (navigator.share ? '<button class="btn btn-ghost btn-block" data-rp-sharetext>ほかのアプリで共有</button>' : '') +
+      '<button class="btn btn-ghost btn-block" data-rp-copy>コピー</button></div>',
+      { full: true }
+    );
+    const cur = () => overlay.querySelector('[data-rp-text]').value;
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    const line = overlay.querySelector('[data-rp-line]');
+    line.onclick = () => { line.href = lineShareUrl(cur()); };
+    const st = overlay.querySelector('[data-rp-sharetext]');
+    if (st) st.onclick = () => navigator.share({ text: cur() }).catch((e) => { if (e && e.name !== 'AbortError') toast('共有に失敗しました'); });
+    overlay.querySelector('[data-rp-copy]').onclick = () => copyText(cur());
+  }
+
+  // ---- 共有シート(集計・会・個人の各画面から) ----
+  // ctx = {session, period, from, to, mode, playerId, minGames, sections}
+  function defaultReportSections(st) {
+    if (st.playerId && st.onlyPlayer) return { player: true };
+    if (st.session && st.session !== 'all') return { session: true, yaku: true, records: true };
+    return { rank: true, yaku: true, records: true };
+  }
+  function openReportShareSheet(ctx) {
+    const st = Object.assign({ period: 'all', from: '', to: '', mode: 'all', session: 'all', playerId: null, minGames: 1 }, ctx || {});
+    st.sections = Object.assign({}, ctx && ctx.sections ? ctx.sections : defaultReportSections(st));
+    st.showYen = !!storage.get(SHARE_YEN_KEY, false);
+    const overlay = openSheet('<div data-rp-body></div>', { full: true });
+    const body = overlay.querySelector('[data-rp-body]');
+    const draw = () => {
+      const sessions = storage.getSessions().filter((x) => !x.deleted).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+      const games = gamesFor(st);
+      const ids = [];
+      games.forEach((g) => (g.result || []).forEach((r) => { if (!ids.includes(r.playerId)) ids.push(r.playerId); }));
+      if (st.sections.player && !st.playerId && ids.length) st.playerId = ids[0];
+      const chip = (on, attr, v, l, dis) => '<button class="chip' + (on ? ' selected' : '') + '"' + (dis ? ' disabled style="opacity:.4;"' : '') + ' ' + attr + '="' + v + '">' + l + '</button>';
+      const isSession = st.session !== 'all';
+      body.innerHTML =
+        '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>成績を共有</h2><span></span></div>' +
+        '<div class="section-title">対象</div>' +
+        '<select class="txt" data-rp-session style="margin:0 14px;width:calc(100% - 28px);">' +
+        '<option value="all"' + (!isSession ? ' selected' : '') + '>期間で選ぶ(会を問わない)</option>' +
+        sessions.map((x) => '<option value="' + x.id + '"' + (st.session === x.id ? ' selected' : '') + '>会: ' + x.name + '</option>').join('') + '</select>' +
+        (isSession ? '' : '<div class="chips" style="padding-top:8px;">' + STATS_PERIODS2.map(([v, l]) => chip(st.period === v, 'data-rp-period', v, l)).join('') + '</div>' + customRangeHtml(st, 'data-rp-date')) +
+        '<div class="chips" style="padding-top:' + (isSession ? '8px' : '0') + ';">' + Object.keys(MODE_LABEL2).map((v) => chip(st.mode === v, 'data-rp-mode', v, MODE_LABEL2[v])).join('') + '</div>' +
+        '<div class="hint" style="padding:2px 20px 0;">対象 ' + games.length + ' 対局</div>' +
+        '<div class="section-title">内容</div>' +
+        '<div class="chips">' + REPORT_SECTIONS.map(([k, l]) => chip(!!st.sections[k] && (k !== 'session' || isSession), 'data-rp-sec', k, l, k === 'session' && !isSession)).join('') + '</div>' +
+        (st.sections.player
+          ? '<select class="txt" data-rp-player style="margin:0 14px;width:calc(100% - 28px);">' + ids.map((id) => '<option value="' + id + '"' + (st.playerId === id ? ' selected' : '') + '>個人成績: ' + playerName(id) + '</option>').join('') + '</select>'
+          : '') +
+        (yenVisibleUI()
+          ? '<div class="section-title">金額(円)の表示</div><div class="seg">' +
+            '<button class="' + (!st.showYen ? 'active' : '') + '" data-rp-yen="0">表示しない</button><button class="' + (st.showYen ? 'active' : '') + '" data-rp-yen="1">表示する</button></div>'
+          : '') +
+        '<div class="section-title">共有のしかた</div>' +
+        '<div class="card share-action-row">' +
+        '<button class="list-row tap" data-rp-out="image"><div class="label">🖼 画像で共有<div class="rp-desc">LINE のトークにそのまま貼れる縦長の画像</div></div><span class="chev">›</span></button>' +
+        '<button class="list-row tap" data-rp-out="text"><div class="label">📝 テキストで共有<div class="rp-desc">LINE で送る・コピーして貼り付け</div></div><span class="chev">›</span></button>' +
+        '<button class="list-row tap" data-rp-out="pdf"><div class="label">📄 PDF(印刷)<div class="rp-desc">印刷画面で「PDFに保存」。保管・印刷向け</div></div><span class="chev">›</span></button>' +
+        (S.viewer ? '' : '<button class="list-row tap" data-rp-out="link"><div class="label">🔗 閲覧リンク(常に最新)<div class="rp-desc">リンクを開くといつでも最新の成績が見られる</div></div><span class="chev">›</span></button>') +
+        '</div><div style="height:24px;"></div>';
+      bind();
+    };
+    const bind = () => {
+      const q = (sel) => body.querySelectorAll(sel);
+      body.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+      body.querySelector('[data-rp-session]').onchange = (e) => {
+        st.session = e.target.value;
+        const s = st.session !== 'all';
+        st.sections.session = s;
+        if (s) st.sections.rank = false;
+        else if (!st.sections.rank && !st.sections.player) st.sections.rank = true;
+        draw();
+      };
+      q('[data-rp-period]').forEach((b) => (b.onclick = () => {
+        st.period = b.dataset.rpPeriod;
+        if (st.period === 'custom' && !st.from) { st.from = ymd(Date.now() - 30 * 86400000); st.to = ymd(Date.now()); }
+        draw();
+      }));
+      q('[data-rp-date]').forEach((inp) => (inp.onchange = () => { st[inp.dataset.rpDate] = inp.value; draw(); }));
+      q('[data-rp-mode]').forEach((b) => (b.onclick = () => { st.mode = b.dataset.rpMode; draw(); }));
+      q('[data-rp-sec]').forEach((b) => (b.onclick = () => { st.sections[b.dataset.rpSec] = !st.sections[b.dataset.rpSec]; draw(); }));
+      const ps = body.querySelector('[data-rp-player]');
+      if (ps) ps.onchange = () => { st.playerId = ps.value; };
+      q('[data-rp-yen]').forEach((b) => (b.onclick = () => {
+        st.showYen = b.dataset.rpYen === '1';
+        storage.set(SHARE_YEN_KEY, st.showYen);
+        draw();
+      }));
+      q('[data-rp-out]').forEach((b) => (b.onclick = () => {
+        const kind = b.dataset.rpOut;
+        if (kind === 'link') { openViewLinkSheet(st.session !== 'all' ? st.session : null); return; }
+        const sec = Object.assign({}, st.sections);
+        if (st.session === 'all') sec.session = false;
+        if (!REPORT_SECTIONS.some(([k]) => sec[k])) { toast('内容を1つ以上選んでください'); return; }
+        const rep = buildReport(Object.assign({}, st, { sections: sec }));
+        if (!rep.count && !rep.sections.some((s) => s.key === 'session')) { toast('対象の対局がありません'); return; }
+        if (kind === 'image') openReportImage(rep);
+        else if (kind === 'text') openReportText(rep);
+        else printReport(rep);
+      }));
+    };
+    draw();
+    return overlay;
+  }
+
+  // ---- 閲覧リンク(常に最新。スプレッドシート連携の GAS が閲覧専用トークンでデータを返す) ----
+  function b64urlEncode(str) {
+    return btoa(unescape(encodeURIComponent(str))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function b64urlDecode(str) {
+    const s = String(str).replace(/-/g, '+').replace(/_/g, '/');
+    return decodeURIComponent(escape(atob(s + '==='.slice((s.length + 3) % 4))));
+  }
+  function buildViewUrl(gasUrl, viewToken, sessionId) {
+    const payload = { u: gasUrl, t: viewToken };
+    if (sessionId) payload.s = sessionId;
+    return location.origin + location.pathname + '?view=' + b64urlEncode(JSON.stringify(payload));
+  }
+  function parseViewParam(code) {
+    try {
+      const o = JSON.parse(b64urlDecode(code));
+      if (!o || typeof o.u !== 'string' || typeof o.t !== 'string' || !/^https:\/\//.test(o.u)) return null;
+      return o;
+    } catch (e) {
+      return null;
+    }
+  }
+  function openViewLinkSheet(sessionId) {
+    if (!sync.isConfigured()) {
+      toast('閲覧リンクにはスプレッドシート連携(その他→同期)の設定が必要です', 4000);
+      return;
+    }
+    const st = { hideYen: storage.get(VIEW_HIDE_YEN_KEY, true) !== false, sessionId: sessionId || null, token: null, busy: false, error: null, linkHideYen: null };
+    const sessions = storage.getSessions().filter((x) => !x.deleted).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    const overlay = openSheet('<div data-vl-body></div>', { full: true });
+    const body = overlay.querySelector('[data-vl-body]');
+    const call = async (action, extra) => {
+      st.busy = true;
+      st.error = null;
+      draw();
+      const res = await sync.postAction(action, extra || {});
+      st.busy = false;
+      if (!res || !res.ok) {
+        st.error = res && (res.error === 'bad_request' ? 'スプレッドシート側のコード(Code.gs)が古いようです。v2.6 のコードに貼り替えて再デプロイしてください' : res.error === 'unauthorized' ? '合言葉(トークン)が一致しません' : String(res.error || '通信エラー'));
+      } else if (action === 'revokeViewToken') {
+        st.token = null;
+        toast('閲覧リンクを停止しました。これまでのリンクは開けなくなります', 3500);
+      } else {
+        st.token = res.viewToken;
+        st.linkHideYen = !!res.hideYen;
+        st.hideYen = st.linkHideYen;
+        storage.set(VIEW_HIDE_YEN_KEY, st.linkHideYen);
+      }
+      draw();
+    };
+    const draw = () => {
+      st.url = st.token ? buildViewUrl(sync.cfg().url, st.token, st.sessionId) : null;
+      body.innerHTML =
+        '<div class="sheet-header"><button data-close class="iconbtn">×</button><h2>閲覧リンク</h2><span></span></div>' +
+        '<div class="hint" style="padding:4px 20px 0;line-height:1.6;">リンクを開くと、スプレッドシートに同期された<b>最新の成績</b>(会の結果・ランキング・役・記録・個人成績)を閲覧できます。<br>・見るだけ(編集はできません)。閲覧者の端末のデータには影響しません<br>・リンクを知っている人は誰でも見られます。写真は含まれません<br>・「作り直す」と以前のリンクは無効になります</div>' +
+        '<div class="section-title">最初に開く画面</div>' +
+        '<select class="txt" data-vl-session style="margin:0 14px;width:calc(100% - 28px);">' +
+        '<option value="">トップ(会の一覧・集計)</option>' +
+        sessions.map((x) => '<option value="' + x.id + '"' + (st.sessionId === x.id ? ' selected' : '') + '>会: ' + x.name + '</option>').join('') + '</select>' +
+        '<div class="section-title">金額(円)の表示</div><div class="seg">' +
+        '<button class="' + (st.hideYen ? 'active' : '') + '" data-vl-yen="1">表示しない</button><button class="' + (!st.hideYen ? 'active' : '') + '" data-vl-yen="0">表示する</button></div>' +
+        '<div class="hint" style="padding:4px 20px 0;">金額を表示しない設定では、金額データそのものを送りません。この設定はすべての閲覧リンクに共通です。</div>' +
+        (st.error ? '<div class="hint" style="color:var(--red);padding:8px 20px 0;">' + st.error + '</div>' : '') +
+        (st.url
+          ? '<div class="section-title">リンク(金額' + (st.linkHideYen ? 'なし' : 'あり') + ')</div>' +
+            '<div style="padding:0 14px;"><input class="txt" data-vl-url readonly value="' + st.url + '" style="width:100%;font-size:12px;"></div>' +
+            '<div style="padding:12px 14px;display:flex;flex-direction:column;gap:8px;">' +
+            '<a class="btn btn-primary btn-block" style="text-align:center;background:#06c755;" target="_blank" rel="noopener" href="' + lineShareUrl('🀄 麻雀の成績(いつでも最新)\n' + st.url) + '">LINEで送る</a>' +
+            (navigator.share ? '<button class="btn btn-ghost btn-block" data-vl-share>ほかのアプリで共有</button>' : '') +
+            '<button class="btn btn-ghost btn-block" data-vl-copy>コピー</button>' +
+            '<button class="btn btn-ghost btn-block" data-vl-open>自分で開いて確認</button></div>' +
+            '<div style="padding:0 14px 8px;display:flex;gap:8px;"><button class="btn btn-ghost" style="flex:1;" data-vl-regen' + (st.busy ? ' disabled' : '') + '>作り直す</button><button class="btn btn-danger-text" style="flex:1;" data-vl-revoke' + (st.busy ? ' disabled' : '') + '>リンクを停止</button></div>'
+          : '<div style="padding:16px 14px;"><button class="btn btn-primary btn-block" data-vl-make' + (st.busy ? ' disabled' : '') + '>' + (st.busy ? '準備中…' : 'リンクを表示') + '</button></div>') +
+        '<div style="height:24px;"></div>';
+      body.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+      body.querySelector('[data-vl-session]').onchange = (e) => {
+        st.sessionId = e.target.value || null;
+        draw();
+      };
+      body.querySelectorAll('[data-vl-yen]').forEach((b) => (b.onclick = () => {
+        st.hideYen = b.dataset.vlYen === '1';
+        if (st.token && st.linkHideYen !== st.hideYen) call('issueViewToken', { hideYen: st.hideYen });
+        else draw();
+      }));
+      const mk = body.querySelector('[data-vl-make]');
+      if (mk) mk.onclick = () => call('issueViewToken', { hideYen: st.hideYen });
+      const rg = body.querySelector('[data-vl-regen]');
+      if (rg) rg.onclick = () => confirmDialog('リンクを作り直す', '以前に送った閲覧リンクは開けなくなります。作り直しますか?', '作り直す', () => call('issueViewToken', { hideYen: st.hideYen, regenerate: true }), true);
+      const rv = body.querySelector('[data-vl-revoke]');
+      if (rv) rv.onclick = () => confirmDialog('リンクを停止', 'これまでの閲覧リンクをすべて開けなくします。よろしいですか?', '停止する', () => call('revokeViewToken'), true);
+      const cp = body.querySelector('[data-vl-copy]');
+      if (cp) cp.onclick = () => copyText(st.url, 'リンクをコピーしました');
+      const sh = body.querySelector('[data-vl-share]');
+      if (sh) sh.onclick = () => navigator.share({ title: '麻雀の成績', text: '🀄 麻雀の成績(いつでも最新)', url: st.url }).catch(() => {});
+      const op = body.querySelector('[data-vl-open]');
+      if (op) op.onclick = () => window.open(st.url, '_blank', 'noopener');
+    };
+    draw();
+    return overlay;
+  }
+
+  // =================================================================
   // v2.0: F-32 QR/URLデータ共有(6.12)
   // =================================================================
   function buildImportUrl(encoded) {
@@ -7610,7 +8330,9 @@ const ui = (function () {
     photos.gc(); // v2.5: 使われていない未送信の写真を掃除
   }
 
-  return { init };
+  // 自己テスト用(TC-19)
+  const __test = { buildReport, reportText, b64urlEncode, b64urlDecode, parseViewParam, buildViewUrl, rangeOf, setPlayers: (list) => { S.players = list; } };
+  return { init, initViewer, __test };
 })();
 
 // ==== selftest ==== index.html?selftest=1 で自己テスト実行 (8.6章)
@@ -8336,6 +9058,55 @@ const selftest = (function () {
       }
     }
 
+    // TC-19 (v2.6 F-40): 成績レポート・閲覧リンク
+    {
+      const T = ui.__test;
+      const u = T.b64urlEncode(JSON.stringify({ u: 'https://script.google.com/macros/s/X/exec', t: 'abc', s: '会1' }));
+      checkBool('TC-19-1 リンク符号化は URL セーフ', /^[A-Za-z0-9_-]+$/.test(u));
+      const pv = T.parseViewParam(u);
+      checkBool('TC-19-2 リンクの復元(日本語を含む)', pv && pv.t === 'abc' && pv.s === '会1');
+      checkBool('TC-19-3 不正なリンクは null', T.parseViewParam('%%%') === null && T.parseViewParam(T.b64urlEncode(JSON.stringify({ u: 'javascript:alert(1)', t: 'x' }))) === null);
+      const r1 = T.rangeOf({ period: 'custom', from: '2026-12-01', to: '2026-12-06' });
+      check('TC-19-4 期間指定 from は当日0:00', r1.from, new Date(2026, 11, 1).getTime());
+      check('TC-19-5 期間指定 to は当日の終わり', r1.to, new Date(2026, 11, 7).getTime() - 1);
+      // 以降はメモリ上のデータで(この端末の保存データには触れない)
+      const at = new Date(2026, 11, 6, 20).getTime();
+      const mkR = (id, pts, yen, sid, ev) => ({
+        id, mode: 'yonma', status: 'finished', startedAt: at, endedAt: at, sessionId: sid, serialNo: 1,
+        rules: storage.defaultRules('yonma'),
+        seats: ['a', 'b', 'c', 'd'].map((pid, i) => ({ playerId: pid, wind: 'ESWN'[i] })),
+        result: pts.map((pt, i) => ({ seat: i, playerId: 'abcd'[i], totalPt: pt, rank: [...pts].sort((x, y) => y - x).indexOf(pt) + 1, yen: yen ? pt * 50 : undefined })),
+        events: ev || [],
+      });
+      storage.useMemory({
+        'mj.games': [
+          mkR('g1', [40, 10, -20, -30], true, 's1', [{ type: 'WIN', method: 'ron', loserSeat: 2, winners: [{ seat: 0, han: 4, fu: 30, yaku: ['riichi', 'pinfu'] }] }]),
+          mkR('g2', [-10, 30, 0, -20], true, 's1'),
+          mkR('g3', [5, -5, 15, -15], false, null),
+        ],
+        'mj.sessions': [{ id: 's1', name: '12/6 の会', startedAt: at, endedAt: at + 3600000 }],
+        'mj.players': [{ id: 'a', name: 'Aさん' }, { id: 'b', name: 'Bさん' }, { id: 'c', name: 'Cさん' }, { id: 'd', name: 'Dさん' }],
+      });
+      T.setPlayers(storage.getPlayers());
+      const all = { rank: true, yaku: true, records: true };
+      const rep = T.buildReport({ session: 'all', period: 'all', mode: 'all', sections: all, showYen: false });
+      check('TC-19-6 全期間の対局数', rep.count, 3);
+      const rk = rep.sections.find((x) => x.key === 'rank');
+      checkBool('TC-19-7 ランキング: 同点(+35.0)は2人とも1位、次は3位', rk.rows[0].left.startsWith('🥇') && rk.rows[1].left.startsWith('🥇') && rk.rows[1].right === '+35.0' && rk.rows[2].left === '🥉 Cさん');
+      checkBool('TC-19-8 金額を表示しない設定なら円が出ない', !T.reportText(rep).includes('円'));
+      const repY = T.buildReport({ session: 'all', period: 'all', mode: 'all', sections: all, showYen: true });
+      checkBool('TC-19-9 金額を表示する設定なら円が出る', T.reportText(repY).includes('+2,000円'));
+      const repS = T.buildReport({ session: 's1', period: 'all', mode: 'all', sections: { session: true, yaku: true, records: true }, showYen: false });
+      const ss = repS.sections.find((x) => x.key === 'session');
+      checkBool('TC-19-10 会の結果(2対局・1位Bさん +40.0)', repS.count === 2 && ss && ss.rows[0].left === '🥇 Bさん' && ss.rows[0].right === '+40.0' && repS.title === '12/6 の会 の結果');
+      checkBool('TC-19-11 会の結果の並び(2位Aさん +30.0・最下位Dさん)', ss.rows[1].left === '🥈 Aさん' && ss.rows[1].right === '+30.0' && ss.rows[3].left === '4. Dさん');
+      const yk = repS.sections.find((x) => x.key === 'yaku');
+      checkBool('TC-19-12 役(リーチ1回)', yk.rows.some((r) => r.left === yaku.name('riichi') && r.right === '1回'));
+      const repP = T.buildReport({ session: 'all', period: 'all', mode: 'all', playerId: 'a', sections: { player: true }, showYen: false });
+      checkBool('TC-19-13 個人成績のみ', repP.title === 'Aさん の成績' && repP.sections.length === 1 && repP.sections[0].rows.some((r) => r.left === '合計pt' && r.right === '+35.0'));
+      const txt = T.reportText(repS);
+      checkBool('TC-19-14 テキストに見出しと時点', txt.startsWith('🀄 12/6 の会 の結果') && txt.includes('【会の結果】') && txt.includes('時点'));
+    }
     return results;
   }
 
@@ -8374,6 +9145,8 @@ const selftest = (function () {
     document.getElementById('tabbar').classList.add('hidden');
     document.getElementById('app').classList.add('no-tabbar');
     selftest.render();
+  } else if (params.get('view')) {
+    ui.initViewer(params.get('view')); // v2.6(F-40): 閲覧リンク
   } else {
     ui.init();
   }
