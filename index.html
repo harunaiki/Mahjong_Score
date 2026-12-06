@@ -113,6 +113,7 @@ input,select{font-family:inherit;}
 .tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
 .chip.ng{opacity:.3;}
+.diff-overlay .diff-cond{display:block;width:100%;margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:700;}
 .cd-standings{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px 6px;}
 .cd-st{font-size:12px;background:#eef0f4;border-radius:10px;padding:4px 8px;}
 .cd-st.me{background:var(--accent);color:#fff;font-weight:700;}
@@ -233,7 +234,7 @@ input,select{font-family:inherit;}
 .diff-overlay .row .d.pos{color:#7fc9ff;font-weight:700;}
 .diff-overlay .row .d.neg{color:#ff9d9d;font-weight:700;}
 .seat.bottom .diff-overlay{bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);}
-.seat.top .diff-overlay{top:calc(100% + 6px);left:50%;transform:translateX(-50%);}
+.seat.top .diff-overlay{bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);} /* v2.4.0: 卓の中央側に出す(画面外にはみ出していた) */
 .seat.left .diff-overlay{left:calc(100% + 6px);top:50%;transform:translateY(-50%);}
 .seat.right .diff-overlay{right:calc(100% + 6px);top:50%;transform:translateY(-50%);}
 
@@ -3837,8 +3838,11 @@ const ui = (function () {
       .join('');
     const el = document.createElement('div');
     el.className = 'diff-overlay';
-    el.innerHTML = rows;
+    // v2.4.0: その人の向きで順位条件を開く
+    el.innerHTML = rows + (st.finished ? '' : '<button class="diff-cond" data-diff-cond>🎯 順位条件</button>');
     seatEl.appendChild(el);
+    const condBtn = el.querySelector('[data-diff-cond]');
+    if (condBtn) condBtn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); openConditionSheet(seat); });
     const closeIt = () => el.remove();
     const timer = setTimeout(closeIt, 5000);
     setTimeout(() => {
@@ -3854,7 +3858,8 @@ const ui = (function () {
         { once: true }
       );
     }, 0);
-    el.addEventListener('pointerdown', () => {
+    el.addEventListener('pointerdown', (e) => {
+      if (condBtn && condBtn.contains(e.target)) return; // 順位条件ボタンはクリックで処理
       closeIt();
       clearTimeout(timer);
     });
@@ -5001,13 +5006,13 @@ const ui = (function () {
       { full: true, rotateDeg: rotationDegForSeat(game, cur) }
     );
     overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
-    const bind = () => overlay.querySelectorAll('[data-cd-seat]').forEach((b) => b.addEventListener('click', () => {
-      cur = +b.dataset.cdSeat;
-      overlay.querySelector('#cd-chips').innerHTML = chips();
-      overlay.querySelector('#cd-body').innerHTML = body();
-      bind();
+    // v2.4.0: 選んだプレイヤーの向きに回転し直す(入力画面の回転がONのとき)
+    overlay.querySelectorAll('[data-cd-seat]').forEach((b) => b.addEventListener('click', () => {
+      const next = +b.dataset.cdSeat;
+      if (next === cur) return;
+      closeOverlay(overlay);
+      openConditionSheet(next);
     }));
-    bind();
   }
 
   // ---- 対局中メニュー ----
