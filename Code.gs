@@ -1,6 +1,10 @@
 /**
  * 麻雀点数記録アプリ - Google Apps Script バックエンド (15章準拠)
- * Backend Version: 2.2 (対応アプリ: v2.2.0以降 / 準拠する要件定義書・設計書バージョン: 2.2)
+ * Backend Version: 2.3 (対応アプリ: v2.3.0以降 / 準拠する要件定義書・設計書バージョン: 2.3)
+ *
+ * v2.3 変更点:
+ *   - 「局履歴」シートに「役」列を追加(既存シートは右端に自動追記)。アプリが送る eventYaku(表示用の文字列)を書き込む。_rawには保存しない。
+ *     役そのもの(winners[].yaku / dora / open)は GameRecord のイベントに含まれ、_raw に保存される。
  *
  * v2.2 変更点:
  *   - 新規シート「設定」を追加(ルール設定・プリセットの端末間共有)。upsertSettings アクションでupsert。
@@ -81,7 +85,7 @@ const SHEET_NAMES = {
 const HEADERS = {
   LIST: ['対局ID', '通しNo', '日時', 'モード', '所要分', '1位', '1位pt', '2位', '2位pt', '3位', '3位pt', '4位', '4位pt', 'フォルダー', '会', 'メモ', '場代', '更新日時', '削除'],
   DETAIL: ['対局ID', '日時', 'モード', 'プレイヤー', '順位', '最終持ち点', '素点', 'ウマ', 'オカ', '補正', '合計pt', '収支円', '焼き鳥', '場代負担', '最終支払円'],
-  HISTORY: ['対局ID', '連番', '局', '本場', '種別', '内容', '点数移動', '時刻'],
+  HISTORY: ['対局ID', '連番', '局', '本場', '種別', '内容', '点数移動', '時刻', '役'],
   PLAYERS: ['プレイヤーID', '名前', '登録日', '更新日時', '状態'],
   SESSIONS: ['会ID', '会名', '開始日時', '終了日時', '対局数', '参加者', '場代', 'メモ', 'venue JSON', '更新日時', '削除'],
   RAW: ['対局ID', '更新日時', 'GameRecord JSON'],
@@ -128,7 +132,7 @@ function ensureSheet_(name, headers) {
     if (name === SHEET_NAMES.LIST || name === SHEET_NAMES.DETAIL || name === SHEET_NAMES.HISTORY) {
       sh.getRange(2, 1).setNote('このシートは _raw から自動生成されるビューです。手動編集は次回同期で上書きされます。');
     }
-  } else if (name === SHEET_NAMES.LIST || name === SHEET_NAMES.DETAIL) {
+  } else if (name === SHEET_NAMES.LIST || name === SHEET_NAMES.DETAIL || name === SHEET_NAMES.HISTORY) {
     // v2.0: 場代関連の新列が不足していれば右端に自動追記
     migrateHeaderColumns_(sh, headers);
   }
@@ -395,6 +399,7 @@ function upsertGames_(games) {
     // v2.2: eventDeltas(点数移動)は局履歴の表示用。_raw(復元用の正)には保存しない
     const rawGame = Object.assign({}, game);
     delete rawGame.eventDeltas;
+    delete rawGame.eventYaku;
     const rawRow = [game.id, fmtDate_(game.updatedAt), JSON.stringify(rawGame)];
     if (row > 0) rawSh.getRange(row, 1, 1, 3).setValues([rawRow]);
     else rawSh.appendRow(rawRow);
@@ -468,7 +473,8 @@ function upsertGames_(games) {
     });
 
     (game.events || []).forEach((ev, idx) => {
-      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, idx, nameMap), fmtDate_(ev.at)]);
+      // v2.3: 「役」列(アプリが送る eventYaku。旧シートは右端に自動追記された列)
+      histSh.appendRow([game.id, idx + 1, ev.kyoku || '', ev.honba != null ? ev.honba : '', ev.type, describeEvent_(game, ev, nameMap), pointsMoveDesc_(game, idx, nameMap), fmtDate_(ev.at), (game.eventYaku || [])[idx] || '']);
     });
   });
 }
