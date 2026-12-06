@@ -113,6 +113,19 @@ input,select{font-family:inherit;}
 .tm-label{padding:8px 14px 0;font-size:12px;color:var(--sub);}
 .chip.disabled{opacity:.35;pointer-events:none;}
 .chip.ng{opacity:.3;}
+.diff-overlay .diff-cond{display:block;width:100%;margin-top:6px;padding:6px 8px;border-radius:8px;background:var(--accent);color:#fff;font-size:12.5px;font-weight:700;}
+.cd-standings{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px 6px;}
+.cd-st{font-size:12px;background:#eef0f4;border-radius:10px;padding:4px 8px;}
+.cd-st.me{background:var(--accent);color:#fff;font-weight:700;}
+.cd-row{display:flex;align-items:flex-start;gap:8px;padding:10px 14px;border-top:1px solid var(--line);}
+.cd-row:first-child{border-top:none;}
+.cd-l{width:104px;flex:0 0 auto;font-size:13.5px;font-weight:700;padding-top:3px;}
+.cd-v{flex:1;display:flex;flex-wrap:wrap;gap:6px;}
+.cd-h{display:inline-flex;flex-direction:column;align-items:center;background:#f2f5fb;border-radius:8px;padding:3px 8px;font-size:13.5px;}
+.cd-h small{font-size:10.5px;color:var(--sub);}
+.cd-direct{font-size:10.5px;background:var(--red);color:#fff;border-radius:6px;padding:1px 5px;font-weight:700;}
+.cd-ok{color:var(--accent);font-weight:800;padding-top:3px;}
+.cd-ng{color:var(--sub);font-weight:700;padding-top:3px;}
 
 .empty-state{display:flex;flex-direction:column;align-items:center;justify-content:center;
   padding:60px 30px;color:var(--sub);text-align:center;gap:10px;}
@@ -221,7 +234,7 @@ input,select{font-family:inherit;}
 .diff-overlay .row .d.pos{color:#7fc9ff;font-weight:700;}
 .diff-overlay .row .d.neg{color:#ff9d9d;font-weight:700;}
 .seat.bottom .diff-overlay{bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);}
-.seat.top .diff-overlay{top:calc(100% + 6px);left:50%;transform:translateX(-50%);}
+.seat.top .diff-overlay{bottom:calc(100% + 6px);left:50%;transform:translateX(-50%);} /* v2.4.0: 卓の中央側に出す(画面外にはみ出していた) */
 .seat.left .diff-overlay{left:calc(100% + 6px);top:50%;transform:translateY(-50%);}
 .seat.right .diff-overlay{right:calc(100% + 6px);top:50%;transform:translateY(-50%);}
 
@@ -415,8 +428,8 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.3.2';
-const SPEC_VERSION = '2.3';
+const APP_VERSION = '2.4.0';
+const SPEC_VERSION = '2.4';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
@@ -1177,7 +1190,67 @@ const engine = (function () {
     return g;
   }
 
-  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts, eventDeltas, remapSeats };
+  // ---- v2.4(F-38): 順位条件(この局で和了したら何位になれるか) ----
+  // 順位: 自分より点数が多い人の数+1。同点は tieBreak='seatOrder' なら席番号の小さい(起家に近い)方が上、
+  // 'split' のときは同点を「上回っていない」とみなす(同着は条件達成に含めない)
+  function rankAfter(points, seat, rules) {
+    let r = 1;
+    points.forEach((p, j) => {
+      if (j === seat) return;
+      if (p > points[seat] || (p === points[seat] && (rules.tieBreak === 'split' || j < seat))) r++;
+    });
+    return r;
+  }
+  const COND_LIMITS = [5, 6, 8, 11, 13];
+  // 和了の候補(和了方法ごと)。ロンの20符、2翻25符ツモ(七対子ツモは3翻以上)は存在しないので除く
+  function condFuOptions(han, method) {
+    return domain.validFuOptions(han).filter((fu) => !(method === 'ron' && fu === 20) && !(method === 'tsumo' && han === 2 && fu === 25));
+  }
+  // state の局で seat が和了したときの順位条件
+  // 戻り値: { seat, rank, points, targets: [{ rank, targetSeat, diff, cases: [{ method, loserSeat, hands:[{han,fu}], limit, impossible, any }] }] }
+  //   hands: 1〜4翻それぞれで届く最小の符(低い翻から。最小の符で届く翻まで) / limit: 1〜4翻で届かないとき必要な満貫以上の翻(5/6/8/11/13)
+  //   any: 1翻の最小符で届く(何で和了ってもよい) / impossible: 役満でも届かない
+  function winConditions(game, state, seat) {
+    const rules = game.rules;
+    const active = activeSeats(state, game);
+    const res = { seat, rank: rankAfter(state.points, seat, rules), points: state.points.slice(), targets: [] };
+    if (!active.includes(seat)) return res;
+    const order = state.points.map((_, i) => i).sort((a, b) => rankAfter(state.points, a, rules) - rankAfter(state.points, b, rules));
+    const scenarios = [{ method: 'tsumo', loserSeat: null }].concat(active.filter((x) => x !== seat).map((x) => ({ method: 'ron', loserSeat: x })));
+    const works = (sc, han, fu, goal) => {
+      const ev = { type: 'WIN', method: sc.method, winners: [{ seat, han, fu }] };
+      if (sc.method === 'ron') ev.loserSeat = sc.loserSeat;
+      const s2 = applyEvent(state, game, ev);
+      return rankAfter(s2.points, seat, rules) <= goal;
+    };
+    for (let goal = 1; goal < res.rank; goal++) {
+      const targetSeat = order[goal - 1];
+      const t = { rank: goal, targetSeat, diff: state.points[targetSeat] - state.points[seat], cases: [] };
+      scenarios.forEach((sc) => {
+        const c = { method: sc.method, loserSeat: sc.loserSeat, hands: [], limit: null, impossible: false, any: false };
+        let done = false;
+        for (let han = 1; han <= 4 && !done; han++) {
+          const fus = condFuOptions(han, sc.method);
+          const fu = fus.find((f) => works(sc, han, f, goal));
+          if (fu != null) {
+            c.hands.push({ han, fu });
+            if (fu === fus[0]) done = true;
+          }
+        }
+        if (!done) {
+          const lim = COND_LIMITS.find((h) => works(sc, h, 30, goal));
+          if (lim) c.limit = lim;
+          else if (!c.hands.length) c.impossible = true;
+        }
+        c.any = c.hands.length > 0 && c.hands[0].han === 1 && c.hands[0].fu === condFuOptions(1, sc.method)[0];
+        t.cases.push(c);
+      });
+      res.targets.push(t);
+    }
+    return res;
+  }
+
+  return { uid, initialState, applyEvent, deriveState, activeSeats, kyokuLabel, eventDescription, currentWind, paymentOpts, eventDeltas, remapSeats, rankAfter, winConditions };
 })();
 
 // ==== storage ==== (localStorage, all values JSON strings)
@@ -3669,7 +3742,7 @@ const ui = (function () {
       '<div id="game-screen">' +
       '<div class="game-corner left"><button class="game-iconbtn" data-act="history" title="履歴">📜</button><span class="elapsed" id="elapsed-el">00:00</span></div>' +
       '<div class="game-topinfo"><div class="kyoku-badge">' + engine.kyokuLabel(st) + ' ' + st.honba + '本場 供託' + st.sticks + '本</div></div>' +
-      '<div class="game-corner right"><button class="game-iconbtn" data-act="dice" title="サイコロ">🎲</button><button class="game-iconbtn" data-act="menu" title="メニュー">⋯</button></div>' +
+      '<div class="game-corner right"><button class="game-iconbtn" data-act="cond" title="順位条件">🎯</button><button class="game-iconbtn" data-act="dice" title="サイコロ">🎲</button><button class="game-iconbtn" data-act="menu" title="メニュー">⋯</button></div>' +
       panelsHtml +
       '<button class="table-center" data-act="center-menu">流局/<br>複数和了/<br>チョンボ</button>' +
       benchHtml +
@@ -3746,6 +3819,7 @@ const ui = (function () {
     $app.querySelector('[data-act="center-menu"]').addEventListener('click', openCenterMenu);
     $app.querySelector('[data-act="history"]').addEventListener('click', openHistorySheet);
     $app.querySelector('[data-act="menu"]').addEventListener('click', openGameMenu);
+    $app.querySelector('[data-act="cond"]').addEventListener('click', () => openConditionSheet());
     $app.querySelector('[data-act="dice"]').addEventListener('click', rollDice);
   }
 
@@ -3764,8 +3838,11 @@ const ui = (function () {
       .join('');
     const el = document.createElement('div');
     el.className = 'diff-overlay';
-    el.innerHTML = rows;
+    // v2.4.0: その人の向きで順位条件を開く
+    el.innerHTML = rows + (st.finished ? '' : '<button class="diff-cond" data-diff-cond>🎯 順位条件</button>');
     seatEl.appendChild(el);
+    const condBtn = el.querySelector('[data-diff-cond]');
+    if (condBtn) condBtn.addEventListener('click', (e) => { e.stopPropagation(); el.remove(); openConditionSheet(seat); });
     const closeIt = () => el.remove();
     const timer = setTimeout(closeIt, 5000);
     setTimeout(() => {
@@ -3781,7 +3858,8 @@ const ui = (function () {
         { once: true }
       );
     }, 0);
-    el.addEventListener('pointerdown', () => {
+    el.addEventListener('pointerdown', (e) => {
+      if (condBtn && condBtn.contains(e.target)) return; // 順位条件ボタンはクリックで処理
       closeIt();
       clearTimeout(timer);
     });
@@ -4879,6 +4957,64 @@ const ui = (function () {
     });
   }
 
+  // ---- v2.4(F-38): 順位条件 ----
+  // 各プレイヤーが今の局で和了したとき、トップ/1つ上の順位に届く最低の翻・符を
+  // ツモ・各人からのロン(直撃を含む)ごとに表示する(本場・供託・ルール込みで engine.winConditions が判定)
+  function openConditionSheet(seat) {
+    const game = S.game;
+    const st = engine.deriveState(game);
+    const n = game.seats.length;
+    let cur = seat != null ? seat : (game.bottomSeat || 0);
+    const nm = (i) => playerName(game.seats[i].playerId);
+    const handTxt = (h, method, isDealer) => {
+      const pay = domain.winPayments(h.han, h.fu, isDealer ? 'dealer' : 'child', method, engine.paymentOpts(game));
+      const pt = method === 'ron' ? fmtPts(pay.total) : pay.allSame ? fmtPts(pay.detail.childEach) + '∀' : fmtPts(pay.detail.childPays) + '/' + fmtPts(pay.detail.dealerPays);
+      const label = h.han >= 5 ? ({ 5: '満貫', 6: '跳満', 8: '倍満', 11: '三倍満', 13: '役満' }[h.han]) : h.han + '翻' + h.fu + '符';
+      return '<span class="cd-h"><b>' + label + '</b><small>' + pt + '</small></span>';
+    };
+    const body = () => {
+      const r = engine.winConditions(game, st, cur);
+      const isDealer = st.dealerIdx === cur;
+      const standings = st.points.map((p, i) => i)
+        .sort((a, b) => engine.rankAfter(st.points, a, game.rules) - engine.rankAfter(st.points, b, game.rules))
+        .map((i) => '<span class="cd-st' + (i === cur ? ' me' : '') + '">' + engine.rankAfter(st.points, i, game.rules) + '位 ' + nm(i) + ' ' + fmtPts(st.points[i]) + '</span>').join('');
+      let html = '<div class="cd-standings">' + standings + '</div>';
+      html += '<div class="hint" style="padding:0 16px 6px;">' + engine.kyokuLabel(st) + ' ' + st.honba + '本場 供託' + st.sticks + '本 / ' + nm(cur) + 'は' + (isDealer ? '親' : '子') + '</div>';
+      if (st.finished) html += '<div class="card" style="padding:14px;">対局は終了しています</div>';
+      else if (!engine.activeSeats(st, game).includes(cur)) html += '<div class="card" style="padding:14px;">抜け番のため、この局は和了できません</div>';
+      else if (r.rank === 1) html += '<div class="card" style="padding:14px;">現在トップです</div>';
+      r.targets.forEach((t) => {
+        html += '<div class="section-title">' + (t.rank === 1 ? 'トップ(1位)' : t.rank + '位') + 'へ — ' + nm(t.targetSeat) + 'と ' + fmtPts(t.diff) + '点差</div><div class="card">';
+        t.cases.forEach((c) => {
+          const label = c.method === 'tsumo' ? 'ツモ' : 'ロン ← ' + nm(c.loserSeat) + (c.loserSeat === t.targetSeat ? '<br><span class="cd-direct">直撃</span>' : '');
+          let val;
+          if (c.impossible) val = '<span class="cd-ng">役満でも届かない</span>';
+          else if (c.any) val = '<span class="cd-ok">和了ればOK</span>';
+          else val = c.hands.map((h) => handTxt(h, c.method, isDealer)).join('') + (c.limit ? handTxt({ han: c.limit, fu: 30 }, c.method, isDealer) : '');
+          html += '<div class="cd-row"><div class="cd-l">' + label + '</div><div class="cd-v">' + val + '</div></div>';
+        });
+        html += '</div>';
+      });
+      html += '<div class="hint" style="padding:10px 16px 20px;line-height:1.6;">表示は「その翻ならこの符以上」の最低条件です(左ほど翻が低い)。本場・供託・割れ目・ツモ損などのルールを含めて計算しています。リーチ棒は和了すれば戻るので、自分がリーチしても条件は同じです(リーチの1翻ぶん有利)。同点の扱いは「' + (game.rules.tieBreak === 'split' ? '山分け: 同点は届かない扱い' : '上家が上位') + '」。</div>';
+      return html;
+    };
+    const chips = () => game.seats.map((_, i) => '<button class="chip' + (i === cur ? ' selected' : '') + '" data-cd-seat="' + i + '">' + nm(i) + '</button>').join('');
+    const overlay = openSheet(
+      '<div class="sheet-header"><span></span><h2>順位条件</h2><button data-close class="iconbtn">×</button></div>' +
+      '<div class="chips" id="cd-chips" style="padding:8px 14px 4px;">' + chips() + '</div>' +
+      '<div class="sheet-body" id="cd-body">' + body() + '</div>',
+      { full: true, rotateDeg: rotationDegForSeat(game, cur) }
+    );
+    overlay.querySelector('[data-close]').onclick = () => closeOverlay(overlay);
+    // v2.4.0: 選んだプレイヤーの向きに回転し直す(入力画面の回転がONのとき)
+    overlay.querySelectorAll('[data-cd-seat]').forEach((b) => b.addEventListener('click', () => {
+      const next = +b.dataset.cdSeat;
+      if (next === cur) return;
+      closeOverlay(overlay);
+      openConditionSheet(next);
+    }));
+  }
+
   // ---- 対局中メニュー ----
   function openGameMenu() {
     const chipEnabled = S.game.rules.chip && S.game.rules.chip.enabled;
@@ -4888,6 +5024,7 @@ const ui = (function () {
       '<button data-m="end">対局終了</button>' +
       '<button data-m="help">ヘルプ</button>' +
       '<button data-m="history">対局履歴</button>' +
+      '<button data-m="cond">順位条件(何で和了れば順位が上がるか)</button>' +
       '<button data-m="adjust">点数調整</button>' +
       (chipEnabled ? '<button data-m="chip">チップ精算</button>' : '') +
       '<button data-m="editinfo">対局情報修正</button>' +
@@ -4909,6 +5046,10 @@ const ui = (function () {
     overlay.querySelector('[data-m="history"]').onclick = () => {
       closeOverlay(overlay);
       openHistorySheet();
+    };
+    overlay.querySelector('[data-m="cond"]').onclick = () => {
+      closeOverlay(overlay);
+      openConditionSheet();
     };
     overlay.querySelector('[data-m="adjust"]').onclick = () => {
       closeOverlay(overlay);
@@ -7704,6 +7845,25 @@ const selftest = (function () {
         checkBool('TC-16-27 オープンリーチでも一発可・符制限なし', !br('ippatsu', ['open_riichi'], 'ron') && sc(['open_riichi', 'tsumo', 'ippatsu'], 'tsumo', false, {}).fu === null && yaku.hasOpenRiichi(['dbl_open_riichi']) && yaku.hasRiichi(['open_riichi']));
         checkBool('TC-16-28 音声 オープンリーチ', yaku.parseSpeech('オープンリーチ ツモ').yaku.join(',') === 'open_riichi,tsumo' && yaku.parseSpeech('ダブルオープン').yaku.join(',') === 'dbl_open_riichi');
         checkBool('TC-16-24 組み合わせ表の役IDが辞書に存在', yaku.LIST.every((y) => yaku.LIST.every((z) => !yaku.conflicts(y.id, z.id) || yaku.conflicts(z.id, y.id))) && ['pinfu','tanyao','chiitoi','iipeiko','ryanpeiko','toitoi','sanshoku','ittsu','chanta','junchan','honroutou','sanshoku_doukou','shousangen','honitsu','chinitsu','riichi','haitei','rinshan','kokushi','chuuren','daisangen','shousuushii','daisuushii','tsuuiisou','chinroutou','tenhou','chiihou','dbl_riichi','houtei','chankan','ippatsu','suuankou','ryuuiisou','suukantsu','sankantsu','sanankou'].every((id) => yaku.BY_ID[id]));
+        // v2.4(F-38): 順位条件
+        {
+          const g = { mode: 'yonma', rules: storage.defaultRules('yonma'), seats: [0, 1, 2, 3].map((i) => ({ playerId: 'p' + i, wind: 'ESWN'[i] })), events: [] };
+          const st0 = engine.initialState(g);
+          st0.round = 'S'; st0.kyokuNum = 4; st0.dealerIdx = 3; st0.points = [30000, 25000, 25000, 20000];
+          const cw = engine.winConditions(g, st0, 2);
+          const hs = (c) => c.hands.map((h) => h.han + '/' + h.fu).join(',') + (c.limit ? ',L' + c.limit : '');
+          const top = cw.targets[0];
+          checkBool('TC-17-1 現在3位・目標は1位と2位', cw.rank === 3 && cw.targets.length === 2 && top.targetSeat === 0 && top.diff === 5000);
+          checkBool('TC-17-2 直撃(同点は上家が上) 1翻80符/2翻40符/3翻25符', hs(top.cases.find((c) => c.loserSeat === 0)) === '1/80,2/40,3/25');
+          checkBool('TC-17-3 他家から 2翻80符/3翻40符/4翻25符', hs(top.cases.find((c) => c.loserSeat === 3)) === '2/80,3/40,4/25');
+          checkBool('TC-17-4 本場・供託を含む', (() => { const s2 = JSON.parse(JSON.stringify(st0)); s2.sticks = 2; s2.honba = 1; return hs(engine.winConditions(g, s2, 2).targets[0].cases.find((c) => c.loserSeat === 3)) === '1/90,2/50,3/25'; })());
+          checkBool('TC-17-5 2位(席1)へは同点上家判定で何でもOK', cw.targets[1].targetSeat === 1 && cw.targets[1].cases.every((c) => c.any));
+          const s3 = engine.initialState(g); s3.points = [99000, 1000, 0, 0];
+          checkBool('TC-17-6 役満でも届かない', engine.winConditions(g, s3, 3).targets[0].cases.every((c) => c.impossible));
+          const s4 = engine.initialState(g); s4.points = [40000, 30000, 20000, 10000];
+          checkBool('TC-17-7 満貫以上が必要(他家ロン三倍満/直撃跳満/親かぶりツモ倍満)', (() => { const cs = engine.winConditions(g, s4, 2).targets[0].cases; const f = (l) => cs.find((x) => x.loserSeat === l); return !f(3).hands.length && f(3).limit === 11 && f(0).limit === 6 && f(null).limit === 8; })());
+          checkBool('TC-17-8 山分け設定は同点を未達扱い', engine.rankAfter([25000, 25000, 25000, 25000], 0, { tieBreak: 'split' }) === 4 && engine.rankAfter([25000, 25000, 25000, 25000], 0, { tieBreak: 'seatOrder' }) === 1);
+        }
         checkBool('TC-16-16 役満', sc(['kokushi'], 'ron', false, {}).ym === 1 && sc([], 'ron', false, {}).minHan === 0);
         // 集計
         const mk = (pids, evs, pts) => {
