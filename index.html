@@ -261,10 +261,12 @@ input,select{font-family:inherit;}
 .yk-top{display:flex;align-items:center;gap:8px;padding:10px 14px 0;flex-wrap:wrap;}
 .yk-top .yk-total{margin-left:auto;font-weight:800;color:var(--accent);font-size:14px;}
 .chip small{font-size:10px;font-weight:400;margin-left:2px;}
-.yk-dora{display:flex;flex-wrap:wrap;gap:10px 16px;padding:4px 14px 12px;}
+.yk-dora{display:flex;flex-direction:column;gap:8px;padding:6px 14px 12px;}
 .yk-d{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;}
-.yk-d button{width:30px;height:30px;border-radius:50%;background:#eef0f4;font-size:16px;font-weight:800;}
-.yk-d b{min-width:16px;text-align:center;}
+.yk-dl{width:36px;white-space:nowrap;flex:0 0 auto;}
+.yk-d .yk-n{min-width:38px;height:34px;border-radius:17px;background:#eef0f4;font-size:15px;font-weight:800;color:var(--text);}
+.yk-d .yk-n.on{background:var(--accent);color:#fff;}
+.yk-d .yk-pm{width:34px;height:34px;border-radius:50%;background:#fff;border:1px solid var(--line);font-size:17px;font-weight:800;}
 .suggest{background:#fff3c4 !important;}
 .hist-yaku{font-size:12px;color:var(--sub);margin-top:2px;}
 .linkbtn{color:var(--accent);font-size:12px;font-weight:700;background:none;padding:0 4px;}
@@ -4090,7 +4092,15 @@ const ui = (function () {
       '</div>' +
       '<div class="chips" style="padding-top:4px;">' + shown.map(chip).join('') + '<button class="chip" data-yk-more>その他の役…</button></div>' +
       '<div class="yk-dora">' +
-      doraKeys.map((k) => '<span class="yk-d"><span>' + yaku.DORA_LABEL[k] + '</span><button data-yk-dec="' + k + '">−</button><b>' + (st.dora[k] || 0) + '</b><button data-yk-inc="' + k + '">＋</button></span>').join('') +
+      // v2.3: 0〜3 は数字を直接選ぶ。4以上は「4+」を押して −/＋ で調整
+      doraKeys.map((k) => {
+        const v = st.dora[k] || 0;
+        return '<div class="yk-d"><span class="yk-dl">' + yaku.DORA_LABEL[k] + '</span>' +
+          [0, 1, 2, 3].map((n) => '<button class="yk-n' + (v === n ? ' on' : '') + '" data-yk-set="' + k + ':' + n + '">' + n + '</button>').join('') +
+          '<button class="yk-n' + (v >= 4 ? ' on' : '') + '" data-yk-set="' + k + ':4">' + (v >= 4 ? v : '4+') + '</button>' +
+          (v >= 4 ? '<button class="yk-pm" data-yk-dec="' + k + '">−</button><button class="yk-pm" data-yk-inc="' + k + '">＋</button>' : '') +
+          '</div>';
+      }).join('') +
       '</div>'
     );
   }
@@ -4124,12 +4134,17 @@ const ui = (function () {
       else if (ctx.method === 'tsumo' && !st.yaku.includes('tsumo')) st.yaku.push('tsumo');
       redraw();
     };
+    box.querySelectorAll('[data-yk-set]').forEach((b) => b.addEventListener('click', () => {
+      const [k, n] = b.dataset.ykSet.split(':');
+      st.dora[k] = +n === 4 ? Math.max(4, st.dora[k] || 0) : +n;
+      redraw();
+    }));
     box.querySelectorAll('[data-yk-inc]').forEach((b) => b.addEventListener('click', () => {
       st.dora[b.dataset.ykInc] = Math.min(20, (st.dora[b.dataset.ykInc] || 0) + 1);
       redraw();
     }));
     box.querySelectorAll('[data-yk-dec]').forEach((b) => b.addEventListener('click', () => {
-      st.dora[b.dataset.ykDec] = Math.max(0, (st.dora[b.dataset.ykDec] || 0) - 1);
+      st.dora[b.dataset.ykDec] = Math.max(4, (st.dora[b.dataset.ykDec] || 0) - 1);
       redraw();
     }));
     box.querySelector('[data-yk-more]').onclick = () => openYakuMore(st, ctx, redraw, rotateDeg);
