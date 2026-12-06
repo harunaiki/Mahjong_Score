@@ -468,6 +468,18 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 .rp-r.neg{color:#d64545;}
 .rp-rs{text-align:right;font-size:9pt;color:#555;white-space:nowrap;width:1%;}
 .rp-foot{text-align:center;font-size:8pt;color:#999;margin-top:14px;}
+.rp-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:4px 0 6px;}
+.rp-cell{background:#f3f4f6;border-radius:6px;padding:5px 8px;}
+.rp-v{font-size:13pt;font-weight:800;}
+.rp-v.pos{color:#2e6bd1;}
+.rp-v.neg{color:#d64545;}
+.rp-cl{font-size:8pt;color:#777;}
+.rp-bar{display:flex;height:18px;border-radius:5px;overflow:hidden;margin:4px 0 2px;}
+.rp-bar div{display:flex;align-items:center;justify-content:center;color:#fff;font-size:7.5pt;font-weight:700;-webkit-print-color-adjust:exact;print-color-adjust:exact;}
+.rp-chart{max-width:150mm;margin:4px auto;}
+.rp-chart .svgchart{height:62mm;}
+.rp-sec .rp-tbl + .rp-grid,.rp-sec .rp-grid + .rp-tbl{margin-top:4px;}
+.rp,.rp *{-webkit-print-color-adjust:exact;print-color-adjust:exact;}
 </style>
 </head>
 <body>
@@ -482,8 +494,8 @@ select.txt{padding:10px 12px;border-radius:10px;border:1px solid var(--line);bac
 <script>
 'use strict';
 // ==== version ==== 要件定義書・設計書のバージョンに追従
-const APP_VERSION = '2.6.2';
-const SPEC_VERSION = '2.6';
+const APP_VERSION = '2.7.0';
+const SPEC_VERSION = '2.7';
 const BUILD_DATE = '2026-12-06';
 // ==== config ====(デプロイ時にここへ自分のGAS URLと合言葉を記入する。15.5)
 // 個人サーバーにこのファイルを1枚置く運用を想定: ここに値を入れておけば、
@@ -2689,7 +2701,8 @@ const ui = (function () {
     // v2.0 追加
     selectMode: false,
     selectedIds: [],
-    playerStatsFilter: { mode: 'all', period: 'all' },
+    playerStatsFilter: { mode: 'all', period: 'all', session: 'all' },
+    sessionMetric: 'avgRank', // v2.7: 会の詳細のランキング項目
     viewer: null, // v2.6(F-40): 閲覧モードのとき {url, vt, hideYen, loading, error, at}
   };
 
@@ -2969,8 +2982,6 @@ const ui = (function () {
       if (rb) rb.onclick = () => loadViewerData();
       return;
     }
-    S.statsBack = '#/';
-    S.playerBack = null;
     if (r.startsWith('#/sessions/')) {
       const sid = r.split('/')[2];
       $app.innerHTML = screenSessionDetail(sid) + viewerFootHtml();
@@ -2980,7 +2991,7 @@ const ui = (function () {
       bindStatsScreen();
     } else if (r.startsWith('#/players-stats/')) {
       const pid = decodeURIComponent(r.split('/')[2] || '');
-      S.playerBack = '#/';
+      if (!S.playerBack) S.playerBack = '#/';
       $app.innerHTML = screenPlayerDetail(pid) + viewerFootHtml();
       bindPlayerDetailScreen(pid);
     } else {
@@ -3013,10 +3024,10 @@ const ui = (function () {
   }
   function bindViewerHome() {
     $app.querySelector('[data-act="viewer-reload"]').onclick = () => loadViewerData();
-    $app.querySelector('[data-act="viewer-stats"]').onclick = () => navigate('#/stats');
+    $app.querySelector('[data-act="viewer-stats"]').onclick = () => { S.statsBack = '#/'; navigate('#/stats'); };
     $app.querySelector('[data-act="report-share"]').onclick = () => openReportShareSheet({});
     $app.querySelectorAll('[data-session-card]').forEach((b) => b.addEventListener('click', () => navigate('#/sessions/' + b.dataset.sessionCard)));
-    $app.querySelectorAll('[data-player]').forEach((row) => row.addEventListener('click', () => navigate('#/players-stats/' + encodeURIComponent(row.dataset.player))));
+    $app.querySelectorAll('[data-player]').forEach((row) => row.addEventListener('click', () => { S.playerBack = '#/'; S.playerStatsFilter.session = 'all'; navigate('#/players-stats/' + encodeURIComponent(row.dataset.player)); }));
   }
   // GAS の閲覧専用 API(?action=view&vt=…)から最新データを取得
   async function loadViewerData() {
@@ -3196,6 +3207,34 @@ const ui = (function () {
     return { games, byPlayer: Object.values(agg).sort((a, b) => b.totalPt - a.totalPt), individualVenueYen };
   }
 
+  // v2.7: 会のサマリ(対局数・参加者・時間・最高打点)
+  function sessionSummaryData(session, games) {
+    const players = new Set();
+    games.forEach((g) => (g.result || []).forEach((r) => players.add(r.playerId)));
+    const rc = stats.records(games);
+    const top = rc.topWins[0] || null;
+    const end = session.endedAt || (games.length ? Math.max(...games.map((g) => g.endedAt || g.startedAt)) : null);
+    const mins = end && session.startedAt ? Math.max(0, Math.round((end - session.startedAt) / 60000)) : null;
+    return {
+      games: games.length,
+      players: players.size,
+      duration: mins == null ? '—' : Math.floor(mins / 60) + '時間' + String(mins % 60).padStart(2, '0') + '分' + (session.endedAt ? '' : '(開催中)'),
+      topWin: top ? top.points.toLocaleString() + '点' : '—',
+      topWinBy: top ? playerName(top.playerId) : '',
+      yakuman: rc.yakuman.length,
+    };
+  }
+  function sessionSummaryHtml(session, agg) {
+    const d = sessionSummaryData(session, agg.games);
+    const cell = (v, l) => '<div class="metric-cell"><div class="v">' + v + '</div><div class="l">' + l + '</div></div>';
+    return '<div class="section-title">サマリ</div><div class="metric-grid">' +
+      cell(d.games + '局', '対局数') + cell(d.players + '人', '参加者') + cell(d.duration, '時間') +
+      cell(d.topWin, '最高打点' + (d.topWinBy ? '(' + d.topWinBy + ')' : '') + (d.yakuman ? ' ・ 役満' + d.yakuman + '回' : '')) + '</div>';
+  }
+  function sessionChartSvg(games) {
+    const ser = cumulativeSeries(games);
+    return buildLineChartSvg(ser.map((x) => x.values), ser.map((x) => x.name + ' ' + fmtPt(x.values[x.values.length - 1])));
+  }
   function screenSessionDetail(sessionId) {
     const session = storage.getSessions().find((s) => s.id === sessionId);
     if (!session) return topbar('会', '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>') + '<div class="empty-state"><div class="big">🙈</div>会が見つかりません</div>';
@@ -3224,9 +3263,15 @@ const ui = (function () {
     return (
       topbar(session.name, '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="report-share" title="共有">📤</button>' + (S.viewer ? '' : '<button class="iconbtn" data-act="session-edit">✎</button>') + '</span>') +
       '<div class="hint" style="text-align:center;padding-top:8px;">' + fmtSessionPeriod(session) + (session.memo ? ' ・ ' + session.memo : '') + '</div>' +
-      '<div class="section-title">会集計</div>' +
+      sessionSummaryHtml(session, agg) +
+      '<div class="section-title">会の結果</div>' +
       noticeHtml +
       '<div class="card">' + (rows || '<div class="list-row"><div class="label" style="color:var(--sub);">対局がありません</div></div>') + '</div>' +
+      (agg.games.length
+        ? '<div class="section-title">ランキング</div>' + statsRankHtml(agg.games, { metric: S.sessionMetric, minGames: 1, pre: 'ss', showMin: false }) +
+          '<div class="section-title">pt推移</div><div class="card" style="padding:10px;">' + sessionChartSvg(agg.games) + '</div>' +
+          '<div style="padding:10px 14px 0;"><button class="btn btn-ghost btn-block" style="border:1px solid var(--line);" data-act="session-stats">🀄 この会の役・記録を見る</button></div>'
+        : '') +
       (S.viewer ? '' : '<div style="padding:14px 14px 4px;"><button class="btn btn-ghost btn-block" style="border:1px solid var(--line);" data-act="session-venue">会の場代精算' + (session.venue ? '(再編集)' : '') + '</button></div>') +
       '<div class="section-title">対局(' + agg.games.length + '件)</div>' +
       '<div class="card">' + (gameRows || '<div class="list-row"><div class="label" style="color:var(--sub);">対局がありません</div></div>') + '</div>' +
@@ -3241,7 +3286,19 @@ const ui = (function () {
   function bindSessionDetailScreen(sessionId) {
     $app.querySelector('[data-act="back"]').onclick = () => navigate(S.viewer ? '#/' : '#/records');
     const shareBtn = $app.querySelector('[data-act="report-share"]');
-    if (shareBtn) shareBtn.onclick = () => openReportShareSheet({ session: sessionId });
+    if (shareBtn) shareBtn.onclick = () => openReportShareSheet({ session: sessionId, metrics: [S.sessionMetric].concat(storage.get(SHARE_METRICS_KEY, [])).filter((k, i, a) => a.indexOf(k) === i) });
+    $app.querySelectorAll('[data-ss-metric]').forEach((b) => b.addEventListener('click', () => { S.sessionMetric = b.dataset.ssMetric; const y = $app.scrollTop; render(); $app.scrollTop = y; }));
+    $app.querySelectorAll('[data-ss-player]').forEach((b) => b.addEventListener('click', () => {
+      S.playerStatsFilter.session = sessionId;
+      S.playerBack = '#/sessions/' + sessionId;
+      navigate('#/players-stats/' + encodeURIComponent(b.dataset.ssPlayer));
+    }));
+    const ssb = $app.querySelector('[data-act="session-stats"]');
+    if (ssb) ssb.onclick = () => {
+      Object.assign(S.statsFilter, { session: sessionId, period: 'all', tab: 'yaku' });
+      S.statsBack = '#/sessions/' + sessionId;
+      navigate('#/stats');
+    };
     if (S.viewer) return; // 閲覧モード: 対局の詳細・編集は開かない
     $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
     const editBtn = $app.querySelector('[data-act="session-edit"]');
@@ -6025,8 +6082,27 @@ const ui = (function () {
     );
   }
 
+  // v2.7: 5人以上でも見分けられるよう8色
+  const CHART_COLORS = ['#2e6bd1', '#d64545', '#3d9440', '#e8a13a', '#8e5bd1', '#1fa5a5', '#c2569b', '#6b6b70'];
+  // 対局順の累計pt(先頭0)。参加しなかった対局は横ばい。playerIds 省略時は参加者全員(合計ptの高い順)
+  function cumulativeSeries(games, playerIds) {
+    const sorted = games.slice().sort((a, b) => (a.endedAt || a.startedAt) - (b.endedAt || b.startedAt));
+    const tot = {};
+    sorted.forEach((g) => (g.result || []).forEach((r) => { tot[r.playerId] = (tot[r.playerId] || 0) + r.totalPt; }));
+    const ids = playerIds || Object.keys(tot).sort((a, b) => tot[b] - tot[a]);
+    return ids.map((pid) => {
+      let cum = 0;
+      const values = [0];
+      sorted.forEach((g) => {
+        const r = (g.result || []).find((x) => x.playerId === pid);
+        if (r) cum = Math.round((cum + r.totalPt) * 10) / 10;
+        values.push(cum);
+      });
+      return { playerId: pid, name: playerName(pid), values };
+    });
+  }
   function buildLineChartSvg(series, names) {
-    const colors = ['#2e6bd1', '#d64545', '#3d9440', '#e8a13a'];
+    const colors = CHART_COLORS;
     const W = 320,
       H = 200,
       pad = 28;
@@ -6478,7 +6554,7 @@ const ui = (function () {
   }
   function bindPlayersStatsScreen() {
     $app.querySelectorAll('[data-player]').forEach((row) =>
-      row.addEventListener('click', () => navigate('#/players-stats/' + encodeURIComponent(row.dataset.player)))
+      row.addEventListener('click', () => { S.playerStatsFilter.session = 'all'; navigate('#/players-stats/' + encodeURIComponent(row.dataset.player)); })
     );
   }
 
@@ -6520,7 +6596,10 @@ const ui = (function () {
   }
   function screenPlayerDetail(playerId) {
     const f = S.playerStatsFilter;
-    const games = stats.filterGames(storage.getGames(), f.mode, periodRange(f.period));
+    // v2.7: 会ごとの集計(会を選ぶと期間の絞り込みは使わない)
+    const mySessions = playerSessions(playerId);
+    if (f.session !== 'all' && !mySessions.some((x) => x.id === f.session)) f.session = 'all';
+    const games = f.session !== 'all' ? gamesFor({ mode: f.mode, period: 'all', session: f.session }) : stats.filterGames(storage.getGames(), f.mode, periodRange(f.period));
     const sm = stats.summary(games, playerId);
     const sty = stats.styleMetrics(games, playerId);
     const rivals = stats.rivalStats(games, playerId).slice(0, 12);
@@ -6534,6 +6613,11 @@ const ui = (function () {
       .map(([v, l]) => '<button class="chip ' + (f.mode === v ? 'selected' : '') + '" data-pfmode="' + v + '">' + l + '</button>')
       .join('');
     const periodChips = STATS_PERIODS.map(([v, l]) => '<button class="chip ' + (f.period === v ? 'selected' : '') + '" data-pfperiod="' + v + '">' + l + '</button>').join('');
+    const sessionSel = mySessions.length
+      ? '<select class="txt" data-pf-session style="margin:0 14px 4px;width:calc(100% - 28px);">' +
+        '<option value="all"' + (f.session === 'all' ? ' selected' : '') + '>すべての対局(会を問わない)</option>' +
+        mySessions.map((x) => '<option value="' + x.id + '"' + (f.session === x.id ? ' selected' : '') + '>会: ' + x.name + '</option>').join('') + '</select>'
+      : '';
     const series = sm.trend.map((t) => t.cum);
     const chart = series.length > 1 ? buildLineChartSvg([series.length ? series : [0]], [playerName(playerId)]) : '<div class="hint" style="padding:20px;">対局がありません</div>';
     const noteHtml = sty.evGameCount < sm.count
@@ -6542,7 +6626,8 @@ const ui = (function () {
     return (
       topbar(playerName(playerId), '<span class="side"><button class="iconbtn" data-act="back">‹</button></span>', '<span class="side"><button class="iconbtn" data-act="report-share" title="共有">📤</button></span>') +
       '<div class="chips" style="padding-top:8px;">' + modeChips + '</div>' +
-      '<div class="chips" style="padding-top:0;">' + periodChips + '</div>' +
+      sessionSel +
+      (f.session === 'all' ? '<div class="chips" style="padding-top:0;">' + periodChips + '</div>' : '') +
       '<div class="section-title">サマリ</div>' +
       '<div class="metric-grid">' +
       '<div class="metric-cell"><div class="v">' + sm.count + '</div><div class="l">対局数</div></div>' +
@@ -6580,6 +6665,14 @@ const ui = (function () {
       '<div style="height:24px;"></div>'
     );
   }
+  // v2.7: そのプレイヤーが参加した会(新しい順)
+  function playerSessions(playerId) {
+    const ids = new Set();
+    storage.getGames().forEach((g) => {
+      if (g.sessionId && g.status === 'finished' && !g.deleted && (g.result || []).some((r) => r.playerId === playerId)) ids.add(g.sessionId);
+    });
+    return storage.getSessions().filter((x) => !x.deleted && ids.has(x.id)).sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  }
   // v2.3: 個人のよく使う役(上位8)
   function playerYakuHtml(games, playerId) {
     const ys = stats.yakuStats(games, playerId);
@@ -6590,7 +6683,9 @@ const ui = (function () {
   }
   function bindPlayerDetailScreen(playerId) {
     $app.querySelector('[data-act="report-share"]').onclick = () =>
-      openReportShareSheet({ mode: S.playerStatsFilter.mode, period: S.playerStatsFilter.period, playerId, onlyPlayer: true });
+      openReportShareSheet({ mode: S.playerStatsFilter.mode, period: S.playerStatsFilter.session !== 'all' ? 'all' : S.playerStatsFilter.period, session: S.playerStatsFilter.session, playerId, onlyPlayer: true });
+    const ps = $app.querySelector('[data-pf-session]');
+    if (ps) ps.onchange = () => { S.playerStatsFilter.session = ps.value; render(); };
     $app.querySelector('[data-act="back"]').onclick = () => {
       const to = S.playerBack || '#/records';
       S.playerBack = null;
@@ -6695,8 +6790,10 @@ const ui = (function () {
       '<div style="height:24px;"></div>'
     );
   }
-  function statsRankHtml(games) {
-    const f = S.statsFilter;
+  // o = {metric, minGames, pre(data 属性の接頭辞 'st'/'ss'), showMin}。省略時は集計画面
+  function statsRankHtml(games, o) {
+    const f = o || { metric: S.statsFilter.metric, minGames: S.statsFilter.minGames, pre: 'st', showMin: true };
+    const pre = f.pre || 'st';
     const metrics = RANK_METRICS.filter((x) => x[0] !== 'sumYen' || yenVisibleUI());
     const m = metrics.find((x) => x[0] === f.metric) || metrics[0];
     const [key, , asc, fmt] = m;
@@ -6709,15 +6806,15 @@ const ui = (function () {
       if (r[key] == null) rank = '—';
       else if (prev === null || r[key] !== prev) { rank = i + 1; prev = r[key]; }
       const medal = rank === 1 ? '🥇' : rank === 2 ? '🥈' : rank === 3 ? '🥉' : rank;
-      return '<div class="rk-row" data-st-player="' + r.playerId + '">' +
+      return '<div class="rk-row" data-' + pre + '-player="' + r.playerId + '">' +
         '<span class="rk-no">' + medal + '</span>' +
         '<span class="rk-name">' + playerName(r.playerId) + '<span class="rk-sub">' + r.count + '戦 ・ 平均' + r.avgRank.toFixed(2) + '位 ・ 和了' + pct(r.winRate) + ' ・ 放銃' + pct(r.dealRate) + '</span></span>' +
         '<span class="rk-val' + (key === 'sumPt' || key === 'avgPt' || key === 'sumYen' ? (r[key] >= 0 ? ' pos' : ' neg') : '') + '">' + (r[key] == null ? '—' : fmt(r[key])) + '</span></div>';
     };
     return (
-      '<div class="chips rk-metrics">' + metrics.map(([k, l]) => '<button class="chip' + (k === key ? ' selected' : '') + '" data-st-metric="' + k + '">' + l + '</button>').join('') + '</div>' +
-      '<div class="chips" style="padding-top:0;"><span style="font-size:12px;color:var(--sub);align-self:center;">対象:</span>' +
-      [1, 3, 5, 10].map((n) => '<button class="chip' + (f.minGames === n ? ' selected' : '') + '" data-st-min="' + n + '">' + (n === 1 ? '全員' : n + '戦以上') + '</button>').join('') + '</div>' +
+      '<div class="chips rk-metrics">' + metrics.map(([k, l]) => '<button class="chip' + (k === key ? ' selected' : '') + '" data-' + pre + '-metric="' + k + '">' + l + '</button>').join('') + '</div>' +
+      (f.showMin === false ? '' : '<div class="chips" style="padding-top:0;"><span style="font-size:12px;color:var(--sub);align-self:center;">対象:</span>' +
+      [1, 3, 5, 10].map((n) => '<button class="chip' + (f.minGames === n ? ' selected' : '') + '" data-st-min="' + n + '">' + (n === 1 ? '全員' : n + '戦以上') + '</button>').join('') + '</div>') +
       '<div class="card">' + (valued.concat(nulls).map(rowHtml).join('') || '<div class="list-row"><div class="label" style="color:var(--sub);">該当するプレイヤーがいません</div></div>') + '</div>' +
       (['winRate', 'dealRate', 'riichiRate', 'avgWinPoints', 'maxWin'].includes(key) ? '<div class="hint" style="padding:6px 20px;">※局ごとの記録がある対局(結果のみ記録を除く)から算出</div>' : '')
     );
@@ -6770,6 +6867,7 @@ const ui = (function () {
     if (sel) sel.onchange = () => { f.session = sel.value; render(); };
     $app.querySelectorAll('[data-st-player]').forEach((b) => b.addEventListener('click', () => {
       S.playerBack = '#/stats';
+      S.playerStatsFilter.session = S.statsFilter.session || 'all'; // v2.7: 集計で会を選んでいればその会の個人成績
       navigate('#/players-stats/' + encodeURIComponent(b.dataset.stPlayer));
     }));
     if (!S.viewer) $app.querySelectorAll('[data-open-game]').forEach((b) => b.addEventListener('click', () => navigate('#/records/' + b.dataset.openGame)));
@@ -7630,10 +7728,17 @@ const ui = (function () {
       const agg = computeSessionAggregate(session);
       const list = agg.byPlayer.slice();
       const ranks = rankNumbers(list, 'totalPt');
-      sections.push({
-        key: 'session', title: '会の結果', subtitle: session.name + ' ・ ' + fmtSessionPeriod(session) + ' ・ ' + agg.games.length + '対局',
-        rows: list.map((a, i) => ({ type: 'row', left: medalOf(ranks[i]) + ' ' + playerName(a.playerId), sub: a.count + '局', right: fmtPt(a.totalPt), rightSub: showYen ? yenStr(a.finalYen) : '', tone: tone(a.totalPt) })),
-      });
+      // v2.7: アプリの会の詳細と同じく サマリ → 会の結果 → pt推移
+      const d = sessionSummaryData(session, agg.games);
+      const rows = [
+        { type: 'metrics', items: [
+          { v: d.games + '局', l: '対局数' }, { v: d.players + '人', l: '参加者' }, { v: d.duration, l: '時間' },
+          { v: d.topWin, l: '最高打点' + (d.topWinBy ? '(' + d.topWinBy + ')' : '') + (d.yakuman ? ' ・ 役満' + d.yakuman + '回' : '') }] },
+        { type: 'head', left: '会の結果(合計pt)' },
+        ...list.map((a, i) => ({ type: 'row', left: medalOf(ranks[i]) + ' ' + playerName(a.playerId), sub: a.count + '局', right: fmtPt(a.totalPt), rightSub: showYen ? yenStr(a.finalYen) : '', tone: tone(a.totalPt) })),
+      ];
+      if (agg.games.length) rows.push({ type: 'head', left: 'pt推移' }, { type: 'chart', series: cumulativeSeries(agg.games) });
+      sections.push({ key: 'session', title: '会の結果', subtitle: session.name + ' ・ ' + fmtSessionPeriod(session), rows });
     }
     if (sec.rank) {
       // v2.6.2: 指標を複数選べる(選んだ指標ごとに1つのランキング)
@@ -7678,25 +7783,33 @@ const ui = (function () {
       const sty = stats.styleMetrics(games, pid);
       const ys = stats.yakuStats(games, pid);
       const rivals = stats.rivalStats(games, pid).slice(0, 5);
-      const kv = (k, v, t) => ({ type: 'row', left: k, right: v, tone: t || null });
+      // v2.7: アプリのプレイヤー詳細と同じ並び(サマリ → 順位分布 → プレイスタイル → 役 → pt推移 → 直対)
+      const pct1 = (v) => (v == null ? '—' : (v * 100).toFixed(1) + '%');
       const rows = [
-        kv('対局数', sm.count + '戦'),
-        kv('合計pt', fmtPt(sm.sumPt), tone(sm.sumPt)),
-        kv('平均順位', sm.count ? sm.avgRank.toFixed(2) + '位' : '—'),
-        kv('トップ率', sm.count ? pct((sm.rankCounts[1] || 0) / sm.count) : '—'),
-        kv('連対率 / ラス回避率', sm.count ? pct(sm.rentaiRate) + ' / ' + pct(sm.lastAvoidRate) : '—'),
-        kv('和了率 / 放銃率', pct(sty.winRate) + ' / ' + pct(sty.dealRate)),
-        kv('リーチ率', pct(sty.riichiRate)),
-        kv('平均打点', sty.avgWinPoints == null ? '—' : sty.avgWinPoints.toLocaleString() + '点'),
+        { type: 'metrics', items: [
+          { v: sm.count + '戦', l: '対局数' },
+          { v: fmtPt(sm.sumPt), l: '合計pt', tone: tone(sm.sumPt) },
+          showYen ? { v: yenStr(sm.sumYen), l: '総収支', tone: tone(sm.sumYen) } : { v: sm.count ? pct1((sm.rankCounts[1] || 0) / sm.count) : '—', l: 'トップ率' },
+          { v: sm.count ? sm.avgRank.toFixed(2) + '位' : '—', l: '平均順位' }] },
       ];
-      if (showYen) rows.push(kv('収支', yenStr(sm.sumYen), tone(sm.sumYen)));
+      if (sm.count) {
+        rows.push({ type: 'head', left: '順位分布' }, { type: 'rankbar', counts: sm.rankCounts, maxSeats: sm.maxSeats, total: sm.count },
+          { type: 'metrics', items: [{ v: pct1(sm.rentaiRate), l: '連対率' }, { v: pct1(sm.lastAvoidRate), l: 'ラス回避率' }] });
+      }
+      rows.push({ type: 'head', left: 'プレイスタイル' + (sty.evGameCount < sm.count ? '(履歴のある ' + sty.evGameCount + '/' + sm.count + ' 対局)' : '') },
+        { type: 'metrics', items: [
+          { v: pct1(sty.winRate), l: '和了率(' + sty.wins + '/' + sty.totalKyoku + ')' }, { v: pct1(sty.dealRate), l: '放銃率(' + sty.deals + '/' + sty.totalKyoku + ')' },
+          { v: pct1(sty.riichiRate), l: 'リーチ率' }, { v: pct1(sty.tsumoRate), l: 'ツモ率' },
+          { v: sty.avgWinPoints == null ? '—' : sty.avgWinPoints.toLocaleString() + '点', l: '平均打点' }, { v: String(sty.chombo), l: 'チョンボ回数' }] });
       if (ys.list.length) rows.push({ type: 'head', left: 'よく和了る役' }, ...ys.list.slice(0, 5).map((y) => ({ type: 'row', left: yaku.name(y.id), right: y.count + '回', rightSub: (y.rate * 100).toFixed(0) + '%' })));
+      const myGames = games.filter((g) => (g.result || []).some((r) => r.playerId === pid));
+      if (myGames.length > 1) rows.push({ type: 'head', left: 'pt推移' }, { type: 'chart', series: cumulativeSeries(myGames, [pid]) });
       if (rivals.length) rows.push({ type: 'head', left: '直対収支' }, ...rivals.map((r) => ({ type: 'row', left: 'vs ' + playerName(r.playerId), sub: r.count + '戦 ' + r.win + '勝' + r.lose + '敗', right: fmtPt(r.ptSum), tone: tone(r.ptSum) })));
       sections.push({ key: 'player', title: '個人成績: ' + playerName(pid), subtitle: '', rows });
     }
     const onlyPlayer = sections.length === 1 && sections[0].key === 'player';
     return {
-      title: session ? session.name + ' の結果' : onlyPlayer ? playerName(o.playerId) + ' の成績' : '成績レポート',
+      title: onlyPlayer ? playerName(o.playerId) + ' の成績' : session ? session.name + ' の結果' : '成績レポート',
       filterLabel: reportFilterLabel(o, session),
       count: games.length,
       generatedAt: Date.now(),
@@ -7707,13 +7820,25 @@ const ui = (function () {
   }
 
   // ---- テキスト(LINE 等に貼る) ----
+  const RANK_COLORS = ['#e8c04c', '#b9bcc4', '#c98a4b', '#8a8a8e'];
+  function rankDistText(r) {
+    const out = [];
+    for (let k = 1; k <= r.maxSeats; k++) {
+      const c = r.counts[k] || 0;
+      out.push(k + '位 ' + c + '回(' + Math.round((c / r.total) * 100) + '%)');
+    }
+    return out.join(' / ');
+  }
   function reportText(rep) {
     const L = ['🀄 ' + rep.title, '📅 ' + rep.filterLabel + ' ・ ' + rep.count + '対局'];
     rep.sections.forEach((s) => {
       L.push('', '【' + s.title + '】');
       if (s.subtitle) L.push(s.subtitle);
       s.rows.forEach((r) => {
-        if (r.type === 'head') { L.push('▼' + r.left); return; }
+        if (r.type === 'head') { if (r.left !== 'pt推移') L.push('▼' + r.left); return; }
+        if (r.type === 'metrics') { L.push(r.items.map((it) => it.l + ' ' + it.v).join(' / ')); return; }
+        if (r.type === 'rankbar') { L.push(rankDistText(r)); return; }
+        if (r.type === 'chart') return; // グラフは画像・PDF のみ
         L.push(r.left + '  ' + (r.right || '') + (r.rightSub ? ' ' + r.rightSub : ''));
         if (r.sub) L.push('　　' + r.sub);
       });
@@ -7723,7 +7848,117 @@ const ui = (function () {
   }
 
   // ---- 画像(縦長 1080px 幅。高さは内容に合わせる) ----
-  const REPORT_IMG = { W: 1080, pad: 48, headH: 250, titleH: 92, subH: 40, rowH: 74, rowSubH: 104, headRowH: 58, gap: 32 };
+  const REPORT_IMG = { W: 1080, pad: 48, headH: 250, titleH: 92, subH: 40, rowH: 74, rowSubH: 104, headRowH: 58, gap: 32, cellH: 112, barH: 104, plotH: 330, legendRowH: 40 };
+  // 凡例の配置(折り返し)。ctx のフォントを使うので高さ計算と描画で共通
+  function chartLegendLayout(ctx, series, x0, x1) {
+    ctx.font = '600 24px sans-serif';
+    const items = [];
+    let x = x0, row = 0;
+    series.forEach((sr, i) => {
+      const label = sr.name + ' ' + fmtPt(sr.values[sr.values.length - 1]);
+      const w = 30 + ctx.measureText(label).width + 28;
+      if (x + w > x1 && x > x0) { row++; x = x0; }
+      items.push({ x, row, label, color: CHART_COLORS[i % CHART_COLORS.length] });
+      x += w;
+    });
+    return { items, rows: series.length ? row + 1 : 0 };
+  }
+  function blockHeight(ctx, r, x0, x1) {
+    const P = REPORT_IMG;
+    if (r.type === 'head') return P.headRowH;
+    if (r.type === 'metrics') return Math.ceil(r.items.length / 2) * P.cellH + 12;
+    if (r.type === 'rankbar') return P.barH;
+    if (r.type === 'chart') return P.plotH + chartLegendLayout(ctx, r.series, x0, x1).rows * P.legendRowH + 16;
+    return r.sub ? P.rowSubH : P.rowH;
+  }
+  function drawMetrics(ctx, r, x0, x1, cy) {
+    const P = REPORT_IMG, gapX = 12, cw = (x1 - x0 - gapX) / 2;
+    r.items.forEach((it, i) => {
+      const cx = x0 + (i % 2) * (cw + gapX), y = cy + Math.floor(i / 2) * P.cellH + 6;
+      ctx.fillStyle = '#f3f4f6';
+      roundRectPath(ctx, cx, y, cw, P.cellH - 12, 16);
+      ctx.fill();
+      ctx.textAlign = 'left';
+      ctx.font = '800 38px sans-serif';
+      ctx.fillStyle = it.tone === 'pos' ? '#2e6bd1' : it.tone === 'neg' ? '#d64545' : '#1c1c1e';
+      ctx.fillText(truncateText(ctx, it.v, cw - 36), cx + 20, y + 50);
+      ctx.font = '400 21px sans-serif';
+      ctx.fillStyle = '#8a8a8e';
+      ctx.fillText(truncateText(ctx, it.l, cw - 36), cx + 20, y + 84);
+    });
+  }
+  function drawRankBar(ctx, r, x0, x1, cy) {
+    const w = x1 - x0;
+    let x = x0;
+    ctx.save();
+    roundRectPath(ctx, x0, cy + 8, w, 48, 12);
+    ctx.clip();
+    for (let k = 1; k <= r.maxSeats; k++) {
+      const c = r.counts[k] || 0;
+      const sw = (c / r.total) * w;
+      if (sw <= 0) continue;
+      ctx.fillStyle = RANK_COLORS[k - 1] || '#8a8a8e';
+      ctx.fillRect(x, cy + 8, sw, 48);
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 22px sans-serif';
+      ctx.textAlign = 'center';
+      const lb = k + '位 ' + Math.round((c / r.total) * 100) + '%';
+      if (ctx.measureText(lb).width + 10 < sw) ctx.fillText(lb, x + sw / 2, cy + 40);
+      x += sw;
+    }
+    ctx.restore();
+    ctx.textAlign = 'left';
+    ctx.font = '400 22px sans-serif';
+    ctx.fillStyle = '#555';
+    ctx.fillText(truncateText(ctx, rankDistText(r), w), x0, cy + 90);
+  }
+  function drawChart(ctx, r, x0, x1, cy) {
+    const P = REPORT_IMG;
+    const all = r.series.flatMap((x) => x.values);
+    const min = Math.min(0, ...all), max = Math.max(0, ...all);
+    const range = max - min || 1;
+    const n = Math.max(...r.series.map((x) => x.values.length));
+    const px0 = x0 + 86, px1 = x1 - 10, py0 = cy + 24, py1 = cy + P.plotH - 40;
+    const X = (i) => px0 + (n > 1 ? (i / (n - 1)) * (px1 - px0) : 0);
+    const Y = (v) => py1 - ((v - min) / range) * (py1 - py0);
+    ctx.strokeStyle = '#e4e4e8';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px0, py0); ctx.lineTo(px0, py1); ctx.lineTo(px1, py1); ctx.stroke();
+    ctx.setLineDash([8, 8]);
+    ctx.strokeStyle = '#bbb';
+    ctx.beginPath(); ctx.moveTo(px0, Y(0)); ctx.lineTo(px1, Y(0)); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = '400 20px sans-serif';
+    ctx.fillStyle = '#8a8a8e';
+    ctx.textAlign = 'right';
+    const labels = [[max, Y(max)], [0, Y(0)], [min, Y(min)]].filter((l, i, a) => a.findIndex((m) => Math.abs(m[1] - l[1]) < 22) === i);
+    labels.forEach(([v, y]) => ctx.fillText(v === 0 ? '0' : fmtPt(v), px0 - 10, y + 7));
+    ctx.textAlign = 'center';
+    ctx.fillText('開始', px0, py1 + 30);
+    if (n > 1) ctx.fillText(String(n - 1) + '戦後', px1 - 30, py1 + 30);
+    r.series.forEach((sr, si) => {
+      const color = CHART_COLORS[si % CHART_COLORS.length];
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 5;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      sr.values.forEach((v, i) => (i ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v))));
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(X(sr.values.length - 1), Y(sr.values[sr.values.length - 1]), 7, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    const lg = chartLegendLayout(ctx, r.series, x0, x1);
+    ctx.textAlign = 'left';
+    lg.items.forEach((it) => {
+      const y = cy + P.plotH + it.row * P.legendRowH;
+      ctx.fillStyle = it.color;
+      ctx.beginPath(); ctx.arc(it.x + 10, y + 12, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1c1c1e';
+      ctx.fillText(it.label, it.x + 30, y + 21);
+    });
+  }
   function drawReport(ctx, rep) {
     const P = REPORT_IMG, W = P.W;
     const H = ctx.canvas.height;
@@ -7745,7 +7980,7 @@ const ui = (function () {
     let y = P.headH;
     const cardX = P.pad, cardW = W - 2 * P.pad, inX = cardX + 32, inR = cardX + cardW - 32;
     rep.sections.forEach((s) => {
-      const bodyH = s.rows.reduce((h, r) => h + (r.type === 'head' ? P.headRowH : r.sub ? P.rowSubH : P.rowH), 0);
+      const bodyH = s.rows.reduce((h, r) => h + blockHeight(ctx, r, inX, inR), 0);
       const cardH = P.titleH + (s.subtitle ? P.subH : 0) + bodyH + 24;
       ctx.fillStyle = '#ffffff';
       roundRectPath(ctx, cardX, y, cardW, cardH, 26);
@@ -7763,43 +7998,47 @@ const ui = (function () {
         cy += P.subH;
       }
       s.rows.forEach((r, i) => {
+        const h = blockHeight(ctx, r, inX, inR);
         if (r.type === 'head') {
+          ctx.textAlign = 'left';
           ctx.font = '700 26px sans-serif';
           ctx.fillStyle = '#3d9440';
           ctx.fillText('▼ ' + r.left, inX, cy + 42);
-          cy += P.headRowH;
-          return;
-        }
-        const h = r.sub ? P.rowSubH : P.rowH;
-        // 右側: 2行の行は right(上)/rightSub(下)、1行の行は … right rightSub と横並び
-        ctx.textAlign = 'right';
-        ctx.font = '500 24px sans-serif';
-        const subW = r.rightSub ? ctx.measureText(r.rightSub).width : 0;
-        if (r.rightSub) {
-          ctx.fillStyle = '#555';
-          ctx.fillText(r.rightSub, inR, cy + (r.sub ? 86 : 50));
-        }
-        ctx.font = '800 40px sans-serif';
-        const rightW = ctx.measureText(r.right || '').width;
-        const rightX = r.sub || !r.rightSub ? inR : inR - subW - 16;
-        ctx.fillStyle = r.tone === 'pos' ? '#2e6bd1' : r.tone === 'neg' ? '#d64545' : '#1c1c1e';
-        ctx.fillText(r.right || '', rightX, cy + 50);
-        ctx.textAlign = 'left';
-        ctx.font = '700 34px sans-serif';
-        ctx.fillStyle = '#1c1c1e';
-        ctx.fillText(truncateText(ctx, r.left, rightX - rightW - inX - 24), inX, cy + 50);
-        if (r.sub) {
-          ctx.font = '400 23px sans-serif';
-          ctx.fillStyle = '#8a8a8e';
-          ctx.fillText(truncateText(ctx, r.sub, inR - inX - subW - 24), inX, cy + 86);
-        }
-        if (i < s.rows.length - 1 && s.rows[i + 1].type !== 'head') {
-          ctx.strokeStyle = '#eee';
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.moveTo(inX, cy + h - 2);
-          ctx.lineTo(inR, cy + h - 2);
-          ctx.stroke();
+        } else if (r.type === 'metrics') drawMetrics(ctx, r, inX, inR, cy);
+        else if (r.type === 'rankbar') drawRankBar(ctx, r, inX, inR, cy);
+        else if (r.type === 'chart') drawChart(ctx, r, inX, inR, cy);
+        else {
+          // 右側: 2行の行は right(上)/rightSub(下)、1行の行は … right rightSub と横並び
+          ctx.textAlign = 'right';
+          ctx.font = '500 24px sans-serif';
+          const subW = r.rightSub ? ctx.measureText(r.rightSub).width : 0;
+          if (r.rightSub) {
+            ctx.fillStyle = '#555';
+            ctx.fillText(r.rightSub, inR, cy + (r.sub ? 86 : 50));
+          }
+          ctx.font = '800 40px sans-serif';
+          const rightW = ctx.measureText(r.right || '').width;
+          const rightX = r.sub || !r.rightSub ? inR : inR - subW - 16;
+          ctx.fillStyle = r.tone === 'pos' ? '#2e6bd1' : r.tone === 'neg' ? '#d64545' : '#1c1c1e';
+          ctx.fillText(r.right || '', rightX, cy + 50);
+          ctx.textAlign = 'left';
+          ctx.font = '700 34px sans-serif';
+          ctx.fillStyle = '#1c1c1e';
+          ctx.fillText(truncateText(ctx, r.left, rightX - rightW - inX - 24), inX, cy + 50);
+          if (r.sub) {
+            ctx.font = '400 23px sans-serif';
+            ctx.fillStyle = '#8a8a8e';
+            ctx.fillText(truncateText(ctx, r.sub, inR - inX - subW - 24), inX, cy + 86);
+          }
+          const next = s.rows[i + 1];
+          if (next && next.type === 'row') {
+            ctx.strokeStyle = '#eee';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(inX, cy + h - 2);
+            ctx.lineTo(inR, cy + h - 2);
+            ctx.stroke();
+          }
         }
         cy += h;
       });
@@ -7826,15 +8065,37 @@ const ui = (function () {
   // ---- PDF(印刷用 HTML。ブラウザの印刷 →「PDFに保存」) ----
   function reportHtml(rep) {
     const esc = (t) => String(t == null ? '' : t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const block = (r) => {
+      if (r.type === 'metrics') return '<div class="rp-grid">' + r.items.map((it) => '<div class="rp-cell"><div class="rp-v ' + (it.tone || '') + '">' + esc(it.v) + '</div><div class="rp-cl">' + esc(it.l) + '</div></div>').join('') + '</div>';
+      if (r.type === 'rankbar') {
+        let segs = '';
+        for (let k = 1; k <= r.maxSeats; k++) {
+          const pc = ((r.counts[k] || 0) / r.total) * 100;
+          if (pc > 0) segs += '<div style="width:' + pc + '%;background:' + (RANK_COLORS[k - 1] || '#8a8a8e') + ';">' + (pc >= 12 ? k + '位 ' + Math.round(pc) + '%' : '') + '</div>';
+        }
+        return '<div class="rp-bar">' + segs + '</div><div class="rp-s">' + esc(rankDistText(r)) + '</div>';
+      }
+      if (r.type === 'chart') return '<div class="rp-chart">' + buildLineChartSvg(r.series.map((x) => x.values), r.series.map((x) => esc(x.name) + ' ' + fmtPt(x.values[x.values.length - 1]))) + '</div>';
+      return '';
+    };
+    const tr = (r) => r.type === 'head'
+      ? '<tr class="rp-h"><td colspan="3">' + esc(r.left) + '</td></tr>'
+      : '<tr><td class="rp-l">' + esc(r.left) + (r.sub ? '<div class="rp-s">' + esc(r.sub) + '</div>' : '') + '</td>' +
+        '<td class="rp-r ' + (r.tone || '') + '">' + esc(r.right) + '</td><td class="rp-rs">' + esc(r.rightSub) + '</td></tr>';
+    // 行(row/head)は表に、metrics・順位分布・グラフはブロックとして並べる
+    const body = (rows) => {
+      let out = '', tbl = [];
+      const flush = () => { if (tbl.length) out += '<table class="rp-tbl">' + tbl.join('') + '</table>'; tbl = []; };
+      rows.forEach((r) => {
+        if (r.type === 'row' || r.type === 'head') tbl.push(tr(r));
+        else { flush(); out += block(r); }
+      });
+      flush();
+      return out;
+    };
     return '<div class="rp">' +
       '<div class="rp-head"><div class="rp-app">雀点</div><h1>' + esc(rep.title) + '</h1><div class="rp-filter">' + esc(rep.filterLabel) + ' ・ ' + rep.count + '対局</div></div>' +
-      rep.sections.map((s) =>
-        '<section class="rp-sec"><h2>' + esc(s.title) + '</h2>' + (s.subtitle ? '<div class="rp-subt">' + esc(s.subtitle) + '</div>' : '') +
-        '<table class="rp-tbl">' + s.rows.map((r) => r.type === 'head'
-          ? '<tr class="rp-h"><td colspan="3">' + esc(r.left) + '</td></tr>'
-          : '<tr><td class="rp-l">' + esc(r.left) + (r.sub ? '<div class="rp-s">' + esc(r.sub) + '</div>' : '') + '</td>' +
-            '<td class="rp-r ' + (r.tone || '') + '">' + esc(r.right) + '</td><td class="rp-rs">' + esc(r.rightSub) + '</td></tr>').join('') +
-        '</table></section>').join('') +
+      rep.sections.map((s) => '<section class="rp-sec"><h2>' + esc(s.title) + '</h2>' + (s.subtitle ? '<div class="rp-subt">' + esc(s.subtitle) + '</div>' : '') + body(s.rows) + '</section>').join('') +
       '<div class="rp-foot">' + fmtDateTime(rep.generatedAt) + ' 時点 ・ Recorded with 雀点</div></div>';
   }
   function printReport(rep) {
@@ -9163,13 +9424,17 @@ const selftest = (function () {
       const repY = T.buildReport({ session: 'all', period: 'all', mode: 'all', sections: all, showYen: true });
       checkBool('TC-19-9 金額を表示する設定なら円が出る', T.reportText(repY).includes('+2,000円'));
       const repS = T.buildReport({ session: 's1', period: 'all', mode: 'all', sections: { session: true, yaku: true, records: true }, showYen: false });
-      const ss = repS.sections.find((x) => x.key === 'session');
+      const ss0 = repS.sections.find((x) => x.key === 'session');
+      const ss = { rows: ss0.rows.filter((r) => r.type === 'row') };
+      checkBool('TC-19-19 会: サマリ(2局・4人)が先頭', ss0.rows[0].type === 'metrics' && ss0.rows[0].items[0].v === '2局' && ss0.rows[0].items[1].v === '4人');
+      const ch = ss0.rows.find((r) => r.type === 'chart');
+      checkBool('TC-19-20 会: pt推移(全員・開始0から累計)', ch && ch.series.length === 4 && ch.series[0].name === 'Bさん' && ch.series[0].values.join(',') === '0,10,40' && ch.series[3].values.join(',') === '0,-30,-50');
       checkBool('TC-19-10 会の結果(2対局・1位Bさん +40.0)', repS.count === 2 && ss && ss.rows[0].left === '🥇 Bさん' && ss.rows[0].right === '+40.0' && repS.title === '12/6 の会 の結果');
       checkBool('TC-19-11 会の結果の並び(2位Aさん +30.0・最下位Dさん)', ss.rows[1].left === '🥈 Aさん' && ss.rows[1].right === '+30.0' && ss.rows[3].left === '4. Dさん');
       const yk = repS.sections.find((x) => x.key === 'yaku');
       checkBool('TC-19-12 役(リーチ1回)', yk.rows.some((r) => r.left === yaku.name('riichi') && r.right === '1回'));
       const repP = T.buildReport({ session: 'all', period: 'all', mode: 'all', playerId: 'a', sections: { player: true }, showYen: false });
-      checkBool('TC-19-13 個人成績のみ', repP.title === 'Aさん の成績' && repP.sections.length === 1 && repP.sections[0].rows.some((r) => r.left === '合計pt' && r.right === '+35.0'));
+      checkBool('TC-19-13 個人成績のみ', repP.title === 'Aさん の成績' && repP.sections.length === 1 && repP.sections[0].rows[0].type === 'metrics' && repP.sections[0].rows[0].items.some((it) => it.l === '合計pt' && it.v === '+35.0'));
       const repM = T.buildReport({ session: 'all', period: 'all', mode: 'all', sections: { rank: true }, metrics: ['avgRank', 'sumPt', 'sumYen'], showYen: false });
       checkBool('TC-19-15 指標を複数選ぶと指標ごとのランキング(並びは指標の定義順・金額なしなら収支を除く)', repM.sections.map((x) => x.metric).join(',') === 'sumPt,avgRank');
       const ar = repM.sections[1];
@@ -9178,6 +9443,9 @@ const selftest = (function () {
       checkBool('TC-19-17 閲覧リンク: 集計の絞り込みを含む', lu.v === 'stats' && lu.f.session === 's1' && lu.f.metric === 'avgRank' && lu.f.minGames === 3 && !('from' in lu.f) && !lu.s);
       const ls = T.parseViewParam(new URL(T.buildViewUrl('https://script.google.com/x', 'vt', 'ses:s1')).searchParams.get('view'));
       checkBool('TC-19-18 閲覧リンク: 会の結果', ls.s === 's1' && !ls.v);
+      const pRows = repP.sections[0].rows;
+      checkBool('TC-19-21 個人: 順位分布・プレイスタイル・pt推移', pRows.some((r) => r.type === 'rankbar' && r.total === 3) && pRows.some((r) => r.type === 'head' && r.left.startsWith('プレイスタイル')) && pRows.some((r) => r.type === 'chart' && r.series[0].values.join(',') === '0,40,30,35'));
+      checkBool('TC-19-22 テキストに順位分布', T.reportText(repP).includes('1位 1回(33%) / 2位 1回(33%) / 3位 1回(33%) / 4位 0回(0%)'));
       const txt = T.reportText(repS);
       checkBool('TC-19-14 テキストに見出しと時点', txt.startsWith('🀄 12/6 の会 の結果') && txt.includes('【会の結果】') && txt.includes('時点'));
     }
